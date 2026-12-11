@@ -24,7 +24,7 @@
 | **Alcatel One Touch S'POP 4030D** | 🟡 `PLANNED` | — | — | `4030D_140814` |
 | **Fly IQ239** | 🟠 `PAUSED` | — | — | Firmware paused for this reason: The touchscreen and battery on my phone died. Firmware development will continue after the touchscreen and battery is replaced. |
 | **Fly IQ449** | 🟡 `PLANNED` | — | — | `SW21` |
-| **Fly IQ431** | 🔴 `IN PROGRESS` | — | — | Active development and testing in progress. |
+| **Fly IQ431** | 🟡 `PLANNED` | — | — | — |
 | **Fly IQ430** | 🟠 `PAUSED` | — | — | Firmware paused for this reason: the battery on my phone has swollen. Firmware development will continue after the battery is replaced. |
 | **Micromax D303** | 🟡 `PLANNED` | — | — | `SW_V11_HW_V1.0_22052015` |
 | **Micromax D200** | 🟠 `PAUSED` | — | — | Firmware paused for this reason: The charging port on my phone died. Firmware development has been temporarily paused and will resume after the port is replaced. |
@@ -34,11 +34,12 @@
 ## Дорожная карта (Roadmap)
 
 - [x] Утверждение финальной концепции и монохромного Material-стиля UI
-- [ ] Проектирование адаптивных экранов и иконпака (`240×320` / `320×480` / `480×800`)
-- [ ] Сборка базового монолитного ядра оболочки (звонки, SMS, контакты, файлы, плеер)
-- [ ] Встраивание **`OddMarket`** для всех устройств линейки и J2ME-движка для **Ctyon CT07**
-- [ ] Реализация переключателя **`Boot Android`** (AOSP Launcher3)
-- [ ] Закрытое тестирование на реальном железе и публикация первых сборок `v1.0`
+- [x] Проектирование адаптивных экранов (`240×320` / `320×480` / `480×800`) и конструктора тем
+- [x] Сборка базового монолитного ядра оболочки `NanoUI v0.1-beta` (экран блокировки, шторка со слайдерами, звонки, SMS, камера, галерея, калькулятор, календарь, заметки, файлы, медиаплеер, Wi-Fi/Bluetooth)
+- [x] Реализация переключателя `Boot Android` (переход в классический AOSP Launcher)
+- [ ] Интеграция `OddMarket` для всех устройств линейки
+- [ ] Интеграция J2ME-движка для **Ctyon CT07**
+- [ ] Тестирование на реальном железе (**Digma FIRST XS350 2G**), доработка диалогов SMS и публикация релиза `v1.0`
 
 ---
 
