@@ -43,6 +43,11 @@
 
 ---
 
+## Благодарности и вдохновение (Credits)
+* **[TheGammaSqueeze / GammaOS](https://github.com/TheGammaSqueeze/GammaOSNext)** — за вдохновение, философию деблоата и концепцию облегчённых сборок (`Nano`), которые легли в основу архитектуры **PapihaOS**.
+
+---
+
 ## Связанные проекты
 
 * **[PapihaOS](https://github.com/papiha-projects/PapihaOS)** — основная линейка облегчённых и кастомных прошивок для смартфонов и планшетов.
