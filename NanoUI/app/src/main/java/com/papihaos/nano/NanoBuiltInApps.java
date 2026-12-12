@@ -14,13 +14,16 @@ import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
 import android.graphics.Typeface;
 import android.hardware.Camera;
+import android.media.ExifInterface;
 import android.media.MediaPlayer;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.net.wifi.ScanResult;
 import android.net.wifi.WifiConfiguration;
+import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Environment;
+import android.os.Handler;
 import android.provider.Settings;
 import android.telephony.SmsManager;
 import android.text.InputType;
@@ -54,6 +57,7 @@ public class NanoBuiltInApps {
     private MediaRecorder activeRecorder;
     private MediaPlayer activeAudioPlayer;
     private boolean isRecording = false;
+    private final Handler handler = new Handler();
 
     public NanoBuiltInApps(Context ctx, NanoTheme theme) {
         this.ctx = ctx;
@@ -61,6 +65,7 @@ public class NanoBuiltInApps {
     }
 
     public void cleanup() {
+        handler.removeCallbacksAndMessages(null);
         if (activeCamera != null) {
             try {
                 activeCamera.stopPreview();
@@ -84,7 +89,7 @@ public class NanoBuiltInApps {
         }
         if (activeAudioPlayer != null) {
             try {
-                activeAudioPlayer.stop();
+                if (activeAudioPlayer.isPlaying()) activeAudioPlayer.stop();
                 activeAudioPlayer.release();
             } catch (Exception ignored) {}
             activeAudioPlayer = null;
@@ -129,11 +134,23 @@ public class NanoBuiltInApps {
         return layout;
     }
 
-    // 1. СВОИ СООБЩЕНИЯ (SMS С ВЕТКАМИ ДИАЛОГОВ)
+    // 1. СООБЩЕНИЯ (SMS) С ДИАЛОГАМИ И ОТВЕТАМИ
     public View buildSmsView(final Runnable onBack) {
-        LinearLayout layout = createHeader("СООБЩЕНИЯ (SMS)", onBack);
+        final LinearLayout layout = createHeader("СООБЩЕНИЯ (SMS)", onBack);
+        final LinearLayout contentContainer = new LinearLayout(ctx);
+        contentContainer.setOrientation(LinearLayout.VERTICAL);
+        contentContainer.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        layout.addView(contentContainer);
 
-        TextView newBtn = theme.button(ctx, "+ НОВОЕ СООБЩЕНИЕ", true);
+        renderSmsThreads(contentContainer);
+        return layout;
+    }
+
+    private void renderSmsThreads(final LinearLayout container) {
+        container.removeAllViews();
+
+        TextView newBtn = theme.button(ctx, "+ НАПИСАТЬ НОВОЕ SMS", true);
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         nlp.bottomMargin = theme.dp(ctx, 8);
@@ -141,10 +158,15 @@ public class NanoBuiltInApps {
         newBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showComposeSmsDialog("", onBack);
+                showComposeSmsDialog("", new Runnable() {
+                    @Override
+                    public void run() {
+                        renderSmsThreads(container);
+                    }
+                });
             }
         });
-        layout.addView(newBtn);
+        container.addView(newBtn);
 
         ScrollView scroll = new ScrollView(ctx);
         LinearLayout list = new LinearLayout(ctx);
@@ -171,14 +193,16 @@ public class NanoBuiltInApps {
 
         if (lastMsgMap.isEmpty()) {
             TextView empty = new TextView(ctx);
-            empty.setText("Диалогов пока нет");
+            empty.setText("Диалогов пока нет. Нажмите «Написать новое SMS».");
             empty.setTextColor(theme.fgColor);
             list.addView(empty);
         } else {
-            for (Map.Entry<String, String> entry : lastMsgMap.entrySet()) {
-                final String contactAddr = entry.getKey();
-                final String preview = entry.getValue();
-                TextView row = theme.button(ctx, "💬 " + contactAddr + "\n" + preview, false);
+            for (final Map.Entry<String, String> entry : lastMsgMap.entrySet()) {
+                final String contact = entry.getKey();
+                String preview = entry.getValue();
+                if (preview.length() > 60) preview = preview.substring(0, 60) + "...";
+
+                TextView row = theme.button(ctx, "💬 " + contact + "\n" + preview, false);
                 row.setGravity(Gravity.LEFT);
                 LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -187,7 +211,7 @@ public class NanoBuiltInApps {
                 row.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        openSmsThreadDialog(contactAddr, onBack);
+                        renderSmsChat(container, contact);
                     }
                 });
                 list.addView(row);
@@ -195,63 +219,120 @@ public class NanoBuiltInApps {
         }
 
         scroll.addView(list);
-        layout.addView(scroll);
-        return layout;
+        container.addView(scroll);
     }
 
-    private void openSmsThreadDialog(final String addr, final Runnable onRefresh) {
-        ScrollView sv = new ScrollView(ctx);
-        LinearLayout box = new LinearLayout(ctx);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(theme.dp(ctx, 12), theme.dp(ctx, 8), theme.dp(ctx, 12), theme.dp(ctx, 8));
+    private void renderSmsChat(final LinearLayout container, final String contact) {
+        container.removeAllViews();
+
+        LinearLayout nav = new LinearLayout(ctx);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams navLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        navLp.bottomMargin = theme.dp(ctx, 6);
+        nav.setLayoutParams(navLp);
+
+        TextView backThreads = theme.button(ctx, "← ВСЕ ЧАТЫ", false);
+        backThreads.setPadding(theme.dp(ctx, 8), theme.dp(ctx, 6), theme.dp(ctx, 8), theme.dp(ctx, 6));
+        backThreads.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                renderSmsThreads(container);
+            }
+        });
+
+        TextView contactTitle = new TextView(ctx);
+        contactTitle.setText("  " + contact);
+        contactTitle.setTextColor(theme.fgColor);
+        contactTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        contactTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+
+        nav.addView(backThreads);
+        nav.addView(contactTitle);
+        container.addView(nav);
+
+        ScrollView scroll = new ScrollView(ctx);
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        LinearLayout messagesBox = new LinearLayout(ctx);
+        messagesBox.setOrientation(LinearLayout.VERTICAL);
 
         try {
             Cursor c = ctx.getContentResolver().query(
                     Uri.parse("content://sms"), new String[]{"address", "body", "type"},
-                    "address = ?", new String[]{addr}, "date ASC");
+                    "address = ?", new String[]{contact}, "date ASC");
             if (c != null) {
                 while (c.moveToNext()) {
                     String body = c.getString(1);
                     int type = c.getInt(2);
-                    TextView msgTv = new TextView(ctx);
-                    msgTv.setText((type == 2 ? "[Вы]: " : "[" + addr + "]: ") + body);
-                    msgTv.setPadding(0, theme.dp(ctx, 4), 0, theme.dp(ctx, 4));
-                    box.addView(msgTv);
+                    boolean isMine = (type == 2);
+
+                    TextView bubble = theme.button(ctx, (isMine ? "[ВЫ]: " : "[" + contact + "]: ") + body, isMine);
+                    bubble.setGravity(Gravity.LEFT);
+                    LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    blp.bottomMargin = theme.dp(ctx, 5);
+                    bubble.setLayoutParams(blp);
+                    messagesBox.addView(bubble);
                 }
                 c.close();
             }
         } catch (Exception ignored) {}
 
-        final EditText replyInput = new EditText(ctx);
-        replyInput.setHint("Написать ответ...");
-        box.addView(replyInput);
-        sv.addView(box);
+        scroll.addView(messagesBox);
+        container.addView(scroll);
 
-        new AlertDialog.Builder(ctx)
-                .setTitle("Чат: " + addr)
-                .setView(sv)
-                .setPositiveButton("Отправить", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        String text = replyInput.getText().toString().trim();
-                        if (!text.isEmpty()) {
-                            sendSmsDirect(addr, text);
-                        }
+        LinearLayout replyBar = new LinearLayout(ctx);
+        replyBar.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rblp.topMargin = theme.dp(ctx, 6);
+        replyBar.setLayoutParams(rblp);
+
+        final EditText input = new EditText(ctx);
+        input.setHint("Ответить...");
+        input.setTextColor(theme.fgColor);
+        input.setHintTextColor(theme.fgColor);
+        input.setBackgroundDrawable(theme.card(ctx, false));
+        input.setPadding(theme.dp(ctx, 8), theme.dp(ctx, 8), theme.dp(ctx, 8), theme.dp(ctx, 8));
+        input.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView sendBtn = theme.button(ctx, "ОТПР.", true);
+        LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sblp.leftMargin = theme.dp(ctx, 6);
+        sendBtn.setLayoutParams(sblp);
+        sendBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String txt = input.getText().toString().trim();
+                if (!txt.isEmpty()) {
+                    try {
+                        SmsManager.getDefault().sendTextMessage(contact, null, txt, null, null);
+                        Toast.makeText(ctx, "Отправлено!", Toast.LENGTH_SHORT).show();
+                        renderSmsChat(container, contact);
+                    } catch (Exception e) {
+                        Toast.makeText(ctx, "Ошибка: " + e.getMessage(), Toast.LENGTH_SHORT).show();
                     }
-                })
-                .setNegativeButton("Закрыть", null)
-                .show();
+                }
+            }
+        });
+
+        replyBar.addView(input);
+        replyBar.addView(sendBtn);
+        container.addView(replyBar);
     }
 
-    private void showComposeSmsDialog(String presetPhone, final Runnable onRefresh) {
+    private void showComposeSmsDialog(String presetPhone, final Runnable onSent) {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(theme.dp(ctx, 14), theme.dp(ctx, 8), theme.dp(ctx, 14), theme.dp(ctx, 8));
 
         final EditText phone = new EditText(ctx);
         phone.setHint("Номер телефона");
+        phone.setText(presetPhone);
         phone.setInputType(InputType.TYPE_CLASS_PHONE);
-        if (!presetPhone.isEmpty()) phone.setText(presetPhone);
 
         final EditText msg = new EditText(ctx);
         msg.setHint("Текст сообщения...");
@@ -268,7 +349,13 @@ public class NanoBuiltInApps {
                         String p = phone.getText().toString().trim();
                         String t = msg.getText().toString().trim();
                         if (!p.isEmpty() && !t.isEmpty()) {
-                            sendSmsDirect(p, t);
+                            try {
+                                SmsManager.getDefault().sendTextMessage(p, null, t, null, null);
+                                Toast.makeText(ctx, "SMS отправлено!", Toast.LENGTH_SHORT).show();
+                                if (onSent != null) onSent.run();
+                            } catch (Exception e) {
+                                Toast.makeText(ctx, "Ошибка: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                            }
                         }
                     }
                 })
@@ -276,16 +363,7 @@ public class NanoBuiltInApps {
                 .show();
     }
 
-    private void sendSmsDirect(String phone, String text) {
-        try {
-            SmsManager.getDefault().sendTextMessage(phone, null, text, null, null);
-            Toast.makeText(ctx, "SMS отправлено!", Toast.LENGTH_SHORT).show();
-        } catch (Exception e) {
-            Toast.makeText(ctx, "Ошибка SMS: " + e.getMessage(), Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    // 2. СВОЯ КАМЕРА (С ПОВОРОТОМ СНИМКА НА 90 ГРАДУСОВ)
+    // 2. КАМЕРА С АВТОПОВОРОТОМ СНИМКА НА 90°
     public View buildCameraView(final Runnable onBack) {
         LinearLayout layout = createHeader("КАМЕРА NANO", onBack);
 
@@ -329,27 +407,31 @@ public class NanoBuiltInApps {
                         @Override
                         public void onPictureTaken(byte[] data, Camera camera) {
                             try {
-                                Bitmap raw = BitmapFactory.decodeByteArray(data, 0, data.length);
-                                Matrix m = new Matrix();
-                                m.postRotate(90);
-                                Bitmap rotated = Bitmap.createBitmap(raw, 0, 0, raw.getWidth(), raw.getHeight(), m, true);
-                                raw.recycle();
-
                                 File dir = new File(Environment.getExternalStoragePublicDirectory(
                                         Environment.DIRECTORY_DCIM), "PapihaOS");
                                 if (!dir.exists()) dir.mkdirs();
                                 File photo = new File(dir, "NANO_" + System.currentTimeMillis() + ".jpg");
-                                FileOutputStream fos = new FileOutputStream(photo);
-                                rotated.compress(Bitmap.CompressFormat.JPEG, 92, fos);
-                                fos.close();
-                                rotated.recycle();
+
+                                Bitmap raw = BitmapFactory.decodeByteArray(data, 0, data.length);
+                                if (raw != null) {
+                                    Matrix m = new Matrix();
+                                    m.postRotate(90);
+                                    Bitmap rotated = Bitmap.createBitmap(raw, 0, 0, raw.getWidth(), raw.getHeight(), m, true);
+                                    FileOutputStream fos = new FileOutputStream(photo);
+                                    rotated.compress(Bitmap.CompressFormat.JPEG, 92, fos);
+                                    fos.close();
+                                    raw.recycle();
+                                    rotated.recycle();
+                                } else {
+                                    FileOutputStream fos = new FileOutputStream(photo);
+                                    fos.write(data);
+                                    fos.close();
+                                }
                                 Toast.makeText(ctx, "Сохранено: " + photo.getName(), Toast.LENGTH_SHORT).show();
                             } catch (Exception e) {
-                                Toast.makeText(ctx, "Ошибка фото: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                                Toast.makeText(ctx, "Ошибка: " + e.getMessage(), Toast.LENGTH_SHORT).show();
                             }
-                            try {
-                                camera.startPreview();
-                            } catch (Exception ignored) {}
+                            camera.startPreview();
                         }
                     });
                 }
@@ -363,7 +445,19 @@ public class NanoBuiltInApps {
 
     // 3. ПОЛНОЭКРАННАЯ ГАЛЕРЕЯ
     public View buildGalleryView(final Runnable onBack) {
-        final LinearLayout root = createHeader("ГАЛЕРЕЯ NANO", onBack);
+        final LinearLayout layout = createHeader("ГАЛЕРЕЯ NANO", onBack);
+        final LinearLayout body = new LinearLayout(ctx);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        layout.addView(body);
+
+        renderGalleryList(body);
+        return layout;
+    }
+
+    private void renderGalleryList(final LinearLayout body) {
+        body.removeAllViews();
         ScrollView scroll = new ScrollView(ctx);
         LinearLayout list = new LinearLayout(ctx);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -379,7 +473,7 @@ public class NanoBuiltInApps {
 
         if (images.isEmpty()) {
             TextView empty = new TextView(ctx);
-            empty.setText("Фото на SD-карте не найдены.\nСделайте снимок в Камере Nano!");
+            empty.setText("Изображения на SD-карте не найдены.\nСделайте снимок в Камере Nano!");
             empty.setTextColor(theme.fgColor);
             list.addView(empty);
         } else {
@@ -393,7 +487,7 @@ public class NanoBuiltInApps {
                 row.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        openFullScreenImage(root, img, onBack);
+                        renderFullScreenImage(body, img);
                     }
                 });
                 list.addView(row);
@@ -401,45 +495,68 @@ public class NanoBuiltInApps {
         }
 
         scroll.addView(list);
-        root.addView(scroll);
-        return root;
+        body.addView(scroll);
     }
 
-    public void openFullScreenImage(LinearLayout container, File img, final Runnable onBack) {
-        Bitmap bmp = BitmapFactory.decodeFile(img.getAbsolutePath());
-        if (bmp == null) {
-            Toast.makeText(ctx, "Не удалось открыть фото", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        container.removeAllViews();
-        container.setPadding(0, 0, 0, 0);
+    public View buildSingleImageViewer(File img, final Runnable onClose) {
+        LinearLayout layout = createHeader(img.getName(), onClose);
+        ImageView iv = new ImageView(ctx);
+        iv.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        Bitmap bmp = loadOrientedBitmap(img);
+        if (bmp != null) iv.setImageBitmap(bmp);
+        layout.addView(iv);
+        return layout;
+    }
 
-        TextView closeBar = theme.button(ctx, "< ЗАКРЫТЬ ФОТО (" + img.getName() + ")", true);
-        closeBar.setOnClickListener(new View.OnClickListener() {
+    private void renderFullScreenImage(final LinearLayout body, final File img) {
+        body.removeAllViews();
+
+        TextView backList = theme.button(ctx, "← К СПИСКУ ФОТО (" + img.getName() + ")", false);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.bottomMargin = theme.dp(ctx, 6);
+        backList.setLayoutParams(blp);
+        backList.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                ViewParentReload(container, onBack);
+                renderGalleryList(body);
             }
         });
 
         ImageView iv = new ImageView(ctx);
-        iv.setImageBitmap(bmp);
-        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
         iv.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        Bitmap bmp = loadOrientedBitmap(img);
+        if (bmp != null) iv.setImageBitmap(bmp);
 
-        container.addView(closeBar);
-        container.addView(iv);
+        body.addView(backList);
+        body.addView(iv);
     }
 
-    private void ViewParentReload(LinearLayout container, Runnable onBack) {
-        ViewGroup parent = (ViewGroup) container.getParent();
-        if (parent != null) {
-            parent.removeAllViews();
-            parent.addView(buildGalleryView(onBack));
-        } else {
-            onBack.run();
-        }
+    private Bitmap loadOrientedBitmap(File img) {
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = 2;
+        Bitmap bmp = BitmapFactory.decodeFile(img.getAbsolutePath(), opts);
+        if (bmp == null) return null;
+        try {
+            ExifInterface exif = new ExifInterface(img.getAbsolutePath());
+            int orient = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+            int deg = 0;
+            if (orient == ExifInterface.ORIENTATION_ROTATE_90) deg = 90;
+            else if (orient == ExifInterface.ORIENTATION_ROTATE_180) deg = 180;
+            else if (orient == ExifInterface.ORIENTATION_ROTATE_270) deg = 270;
+            if (deg != 0) {
+                Matrix m = new Matrix();
+                m.postRotate(deg);
+                Bitmap rot = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
+                bmp.recycle();
+                return rot;
+            }
+        } catch (Exception ignored) {}
+        return bmp;
     }
 
     private void collectImages(File dir, List<File> out) {
@@ -456,7 +573,120 @@ public class NanoBuiltInApps {
         }
     }
 
-    // 4. ЖИВОЙ WI-FI МЕНЕДЖЕР С BROADCAST RECEIVER
+    // 4. ВСТРОЕННЫЙ ДИКТОФОН
+    public View buildRecorderView(final Runnable onBack) {
+        LinearLayout layout = createHeader("ДИКТОФОН NANO", onBack);
+
+        final TextView statusTv = new TextView(ctx);
+        statusTv.setText("Готов к записи (/sdcard/PapihaOS/Records/)");
+        statusTv.setTextColor(theme.fgColor);
+        statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        statusTv.setPadding(0, 0, 0, theme.dp(ctx, 8));
+        layout.addView(statusTv);
+
+        final TextView recBtn = theme.button(ctx, "● НАЧАТЬ ЗАПИСЬ", true);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.bottomMargin = theme.dp(ctx, 10);
+        recBtn.setLayoutParams(rlp);
+        layout.addView(recBtn);
+
+        ScrollView scroll = new ScrollView(ctx);
+        final LinearLayout list = new LinearLayout(ctx);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        final Runnable refreshRecords = new Runnable() {
+            @Override
+            public void run() {
+                list.removeAllViews();
+                File dir = new File(Environment.getExternalStorageDirectory(), "PapihaOS/Records");
+                File[] files = dir.exists() ? dir.listFiles() : null;
+                if (files == null || files.length == 0) {
+                    TextView empty = new TextView(ctx);
+                    empty.setText("Записей пока нет.");
+                    empty.setTextColor(theme.fgColor);
+                    list.addView(empty);
+                    return;
+                }
+                for (final File f : files) {
+                    if (!f.isFile()) continue;
+                    TextView row = theme.button(ctx, "▶ " + f.getName() + " (" + (f.length() / 1024) + " КБ)", false);
+                    row.setGravity(Gravity.LEFT);
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    lp.bottomMargin = theme.dp(ctx, 6);
+                    row.setLayoutParams(lp);
+                    row.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            playRecordFile(f, statusTv);
+                        }
+                    });
+                    list.addView(row);
+                }
+            }
+        };
+
+        recBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!isRecording) {
+                    try {
+                        File dir = new File(Environment.getExternalStorageDirectory(), "PapihaOS/Records");
+                        if (!dir.exists()) dir.mkdirs();
+                        File out = new File(dir, "REC_" + System.currentTimeMillis() + ".3gp");
+
+                        activeRecorder = new MediaRecorder();
+                        activeRecorder.setAudioSource(MediaRecorder.AudioSource.MIC);
+                        activeRecorder.setOutputFormat(MediaRecorder.OutputFormat.THREE_GPP);
+                        activeRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AMR_NB);
+                        activeRecorder.setOutputFile(out.getAbsolutePath());
+                        activeRecorder.prepare();
+                        activeRecorder.start();
+
+                        isRecording = true;
+                        recBtn.setText("■ ОСТАНОВИТЬ И СОХРАНИТЬ");
+                        statusTv.setText("Идёт запись: " + out.getName() + "...");
+                    } catch (Exception e) {
+                        statusTv.setText("Ошибка микрофона: " + e.getMessage());
+                    }
+                } else {
+                    try {
+                        activeRecorder.stop();
+                        activeRecorder.release();
+                    } catch (Exception ignored) {}
+                    activeRecorder = null;
+                    isRecording = false;
+                    recBtn.setText("● НАЧАТЬ ЗАПИСЬ");
+                    statusTv.setText("Запись сохранена!");
+                    refreshRecords.run();
+                }
+            }
+        });
+
+        refreshRecords.run();
+        scroll.addView(list);
+        layout.addView(scroll);
+        return layout;
+    }
+
+    private void playRecordFile(File f, TextView statusTv) {
+        try {
+            if (activeAudioPlayer != null) {
+                activeAudioPlayer.stop();
+                activeAudioPlayer.release();
+            }
+            activeAudioPlayer = new MediaPlayer();
+            activeAudioPlayer.setDataSource(f.getAbsolutePath());
+            activeAudioPlayer.prepare();
+            activeAudioPlayer.start();
+            statusTv.setText("Воспроизведение: " + f.getName());
+        } catch (Exception e) {
+            statusTv.setText("Ошибка воспроизведения: " + e.getMessage());
+        }
+    }
+
+    // 5. ЖИВОЙ WI-FI МЕНЕДЖЕР С BROADCAST RECEIVER
     public View buildWifiManagerView(final Runnable onBack) {
         LinearLayout layout = createHeader("WI-FI СЕТИ (NANO)", onBack);
         final WifiManager wifi = (WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
@@ -469,7 +699,7 @@ public class NanoBuiltInApps {
         toggleBtn.setLayoutParams(tlp);
         layout.addView(toggleBtn);
 
-        TextView scanBtn = theme.button(ctx, "↻ СКАНИРОВАТЬ СЕТИ", false);
+        TextView scanBtn = theme.button(ctx, "↻ ОБНОВИТЬ СПИСОК СЕТЕЙ", false);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         slp.bottomMargin = theme.dp(ctx, 8);
@@ -485,22 +715,35 @@ public class NanoBuiltInApps {
             public void run() {
                 list.removeAllViews();
                 if (wifi == null || !wifi.isWifiEnabled()) {
-                    TextView tv = new TextView(ctx);
-                    tv.setText("Включите Wi-Fi для поиска сетей");
-                    tv.setTextColor(theme.fgColor);
-                    list.addView(tv);
+                    TextView off = new TextView(ctx);
+                    off.setText("Включите Wi-Fi для поиска точек доступа.");
+                    off.setTextColor(theme.fgColor);
+                    list.addView(off);
                     return;
                 }
+
+                WifiInfo info = wifi.getConnectionInfo();
+                String currentSsid = (info != null && info.getSSID() != null) ? info.getSSID().replace("\"", "") : "";
+                if (!currentSsid.isEmpty() && !currentSsid.equals("<unknown ssid>")) {
+                    TextView conn = new TextView(ctx);
+                    conn.setText("Подключено: " + currentSsid);
+                    conn.setTextColor(theme.fgColor);
+                    conn.setTypeface(Typeface.DEFAULT_BOLD);
+                    conn.setPadding(0, 0, 0, theme.dp(ctx, 6));
+                    list.addView(conn);
+                }
+
                 List<ScanResult> results = wifi.getScanResults();
                 if (results == null || results.isEmpty()) {
                     TextView tv = new TextView(ctx);
-                    tv.setText("Идёт поиск сетей... Нажмите «Сканировать»");
+                    tv.setText("Сканирование эфира... Нажмите «Обновить» через 2 сек.");
                     tv.setTextColor(theme.fgColor);
                     list.addView(tv);
                     return;
                 }
+
                 for (final ScanResult sr : results) {
-                    if (sr.SSID == null || sr.SSID.isEmpty()) continue;
+                    if (sr.SSID == null || sr.SSID.trim().isEmpty()) continue;
                     TextView item = theme.button(ctx, "📶 " + sr.SSID + " (" + sr.level + " dBm)", false);
                     item.setGravity(Gravity.LEFT);
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -531,7 +774,7 @@ public class NanoBuiltInApps {
             public void onClick(View v) {
                 if (wifi != null && wifi.isWifiEnabled()) {
                     wifi.startScan();
-                    Toast.makeText(ctx, "Сканирование Wi-Fi...", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(ctx, "Поиск Wi-Fi сетей...", Toast.LENGTH_SHORT).show();
                     renderResults.run();
                 }
             }
@@ -563,7 +806,7 @@ public class NanoBuiltInApps {
         pass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
 
         new AlertDialog.Builder(ctx)
-                .setTitle("Wi-Fi: " + ssid)
+                .setTitle("Подключение: " + ssid)
                 .setView(pass)
                 .setPositiveButton("Подключить", new DialogInterface.OnClickListener() {
                     @Override
@@ -580,14 +823,14 @@ public class NanoBuiltInApps {
                         wifi.disconnect();
                         wifi.enableNetwork(netId, true);
                         wifi.reconnect();
-                        Toast.makeText(ctx, "Подключение к " + ssid, Toast.LENGTH_SHORT).show();
+                        Toast.makeText(ctx, "Подключаемся к " + ssid, Toast.LENGTH_SHORT).show();
                     }
                 })
                 .setNegativeButton("Отмена", null)
                 .show();
     }
 
-    // 5. ЖИВОЙ BLUETOOTH МЕНЕДЖЕР
+    // 6. BLUETOOTH МЕНЕДЖЕР (ANDROID 2.3.5 FIX: СОПРЯЖЁННЫЕ + ЗАДЕРЖКА ПОИСКА + СТАТУС)
     public View buildBluetoothManagerView(final Runnable onBack) {
         LinearLayout layout = createHeader("BLUETOOTH (NANO)", onBack);
         final BluetoothAdapter bt = BluetoothAdapter.getDefaultAdapter();
@@ -600,34 +843,57 @@ public class NanoBuiltInApps {
         toggleBtn.setLayoutParams(tlp);
         layout.addView(toggleBtn);
 
-        TextView scanBtn = theme.button(ctx, "↻ ПОИСК УСТРОЙСТВ РЯДОМ", false);
+        final TextView scanBtn = theme.button(ctx, "ПОИСК УСТРОЙСТВ РЯДОМ", false);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.bottomMargin = theme.dp(ctx, 8);
+        slp.bottomMargin = theme.dp(ctx, 6);
         scanBtn.setLayoutParams(slp);
         layout.addView(scanBtn);
+
+        final TextView btStatus = new TextView(ctx);
+        btStatus.setTextColor(theme.fgColor);
+        btStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        btStatus.setPadding(0, 0, 0, theme.dp(ctx, 6));
+        layout.addView(btStatus);
 
         ScrollView scroll = new ScrollView(ctx);
         final LinearLayout list = new LinearLayout(ctx);
         list.setOrientation(LinearLayout.VERTICAL);
 
-        final Runnable loadBonded = new Runnable() {
+        final Runnable loadPairedAndStartDiscovery = new Runnable() {
             @Override
             public void run() {
                 list.removeAllViews();
-                if (bt == null || !bt.isEnabled()) return;
-                Set<BluetoothDevice> bonded = bt.getBondedDevices();
-                if (bonded != null) {
-                    for (BluetoothDevice d : bonded) {
+                if (bt == null || !bt.isEnabled()) {
+                    btStatus.setText("Bluetooth выключен.");
+                    return;
+                }
+                Set<BluetoothDevice> paired = bt.getBondedDevices();
+                if (paired != null && !paired.isEmpty()) {
+                    TextView hdr = new TextView(ctx);
+                    hdr.setText("Сопряжённые устройства:");
+                    hdr.setTextColor(theme.fgColor);
+                    hdr.setTypeface(Typeface.DEFAULT_BOLD);
+                    list.addView(hdr);
+
+                    for (BluetoothDevice d : paired) {
                         String n = d.getName() != null ? d.getName() : d.getAddress();
                         TextView row = theme.button(ctx, "★ " + n + " (" + d.getAddress() + ")", false);
                         row.setGravity(Gravity.LEFT);
                         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                        lp.bottomMargin = theme.dp(ctx, 6);
+                        lp.bottomMargin = theme.dp(ctx, 5);
                         row.setLayoutParams(lp);
                         list.addView(row);
                     }
+                }
+
+                try {
+                    if (bt.isDiscovering()) bt.cancelDiscovery();
+                    boolean started = bt.startDiscovery();
+                    btStatus.setText(started ? "⏳ Идёт поиск устройств рядом..." : "Не удалось запустить поиск (проверьте BLUETOOTH_ADMIN).");
+                } catch (Exception e) {
+                    btStatus.setText("Ошибка поиска BT: " + e.getMessage());
                 }
             }
         };
@@ -635,36 +901,47 @@ public class NanoBuiltInApps {
         scanBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (bt != null && bt.isEnabled()) {
-                    loadBonded.run();
-                    if (bt.isDiscovering()) bt.cancelDiscovery();
-                    bt.startDiscovery();
-                    Toast.makeText(ctx, "Идёт поиск Bluetooth...", Toast.LENGTH_SHORT).show();
-                } else {
-                    Toast.makeText(ctx, "Сначала включите Bluetooth", Toast.LENGTH_SHORT).show();
-                }
+                loadPairedAndStartDiscovery.run();
             }
         });
 
         activeReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                if (BluetoothDevice.ACTION_FOUND.equals(intent.getAction())) {
+                String action = intent.getAction();
+                if (BluetoothDevice.ACTION_FOUND.equals(action)) {
                     BluetoothDevice dev = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
                     if (dev != null) {
-                        String name = dev.getName() != null ? dev.getName() : dev.getAddress();
+                        String name = dev.getName() != null ? dev.getName() : "Устройство";
                         TextView row = theme.button(ctx, "📡 " + name + " (" + dev.getAddress() + ")", false);
                         row.setGravity(Gravity.LEFT);
                         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                        lp.bottomMargin = theme.dp(ctx, 6);
+                        lp.bottomMargin = theme.dp(ctx, 5);
                         row.setLayoutParams(lp);
                         list.addView(row);
+                    }
+                } else if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
+                    btStatus.setText("Поиск завершён.");
+                } else if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
+                    int state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
+                    if (state == BluetoothAdapter.STATE_ON) {
+                        toggleBtn.setText("BLUETOOTH: ВКЛЮЧЁН");
+                        handler.postDelayed(loadPairedAndStartDiscovery, 1000);
+                    } else if (state == BluetoothAdapter.STATE_OFF) {
+                        toggleBtn.setText("BLUETOOTH: ВЫКЛЮЧЕН");
+                        list.removeAllViews();
+                        btStatus.setText("Bluetooth выключен.");
                     }
                 }
             }
         };
-        ctx.registerReceiver(activeReceiver, new IntentFilter(BluetoothDevice.ACTION_FOUND));
+
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(BluetoothDevice.ACTION_FOUND);
+        filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED);
+        filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
+        ctx.registerReceiver(activeReceiver, filter);
 
         toggleBtn.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -672,131 +949,24 @@ public class NanoBuiltInApps {
                 if (bt != null) {
                     if (bt.isEnabled()) {
                         bt.disable();
-                        toggleBtn.setText("BLUETOOTH: ВЫКЛЮЧЕН");
-                        list.removeAllViews();
+                        toggleBtn.setText("BLUETOOTH: ВЫКЛЮЧАЕТСЯ...");
                     } else {
                         bt.enable();
-                        toggleBtn.setText("BLUETOOTH: ВКЛЮЧЁН");
-                        loadBonded.run();
+                        toggleBtn.setText("BLUETOOTH: ВКЛЮЧАЕТСЯ...");
                     }
                 }
             }
         });
 
-        loadBonded.run();
-        scroll.addView(list);
-        layout.addView(scroll);
-        return layout;
-    }
-
-    // 6. ВСТРОЕННЫЙ ДИКТОФОН
-    public View buildRecorderView(final Runnable onBack) {
-        LinearLayout layout = createHeader("ДИКТОФОН NANO", onBack);
-
-        final TextView statusTv = new TextView(ctx);
-        statusTv.setText("ГОТОВ К ЗАПИСИ");
-        statusTv.setTextColor(theme.fgColor);
-        statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        statusTv.setTypeface(Typeface.DEFAULT_BOLD);
-        statusTv.setGravity(Gravity.CENTER);
-        statusTv.setPadding(0, theme.dp(ctx, 6), 0, theme.dp(ctx, 8));
-        layout.addView(statusTv);
-
-        final TextView recBtn = theme.button(ctx, "● НАЧАТЬ ЗАПИСЬ", true);
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.bottomMargin = theme.dp(ctx, 10);
-        recBtn.setLayoutParams(rlp);
-        layout.addView(recBtn);
-
-        ScrollView scroll = new ScrollView(ctx);
-        final LinearLayout list = new LinearLayout(ctx);
-        list.setOrientation(LinearLayout.VERTICAL);
-
-        final Runnable refreshRecords = new Runnable() {
-            @Override
-            public void run() {
-                list.removeAllViews();
-                File dir = new File(Environment.getExternalStorageDirectory(), "PapihaOS/Records");
-                if (!dir.exists()) return;
-                File[] files = dir.listFiles();
-                if (files == null) return;
-                for (final File f : files) {
-                    TextView item = theme.button(ctx, "🎙 " + f.getName(), false);
-                    item.setGravity(Gravity.LEFT);
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    lp.bottomMargin = theme.dp(ctx, 6);
-                    item.setLayoutParams(lp);
-                    item.setOnClickListener(new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            playAudioFile(f, statusTv);
-                        }
-                    });
-                    list.addView(item);
-                }
-            }
-        };
-
-        recBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (!isRecording) {
-                    try {
-                        File dir = new File(Environment.getExternalStorageDirectory(), "PapihaOS/Records");
-                        if (!dir.exists()) dir.mkdirs();
-                        File out = new File(dir, "REC_" + System.currentTimeMillis() + ".3gp");
-
-                        activeRecorder = new MediaRecorder();
-                        activeRecorder.setAudioSource(MediaRecorder.AudioSource.MIC);
-                        activeRecorder.setOutputFormat(MediaRecorder.OutputFormat.THREE_GPP);
-                        activeRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AMR_NB);
-                        activeRecorder.setOutputFile(out.getAbsolutePath());
-                        activeRecorder.prepare();
-                        activeRecorder.start();
-
-                        isRecording = true;
-                        recBtn.setText("■ ОСТАНОВИТЬ ЗАПИСЬ");
-                        statusTv.setText("ИДЁТ ЗАПИСЬ ЗВУКА...");
-                    } catch (Exception e) {
-                        Toast.makeText(ctx, "Ошибка микрофона: " + e.getMessage(), Toast.LENGTH_SHORT).show();
-                    }
-                } else {
-                    try {
-                        activeRecorder.stop();
-                        activeRecorder.release();
-                    } catch (Exception ignored) {}
-                    activeRecorder = null;
-                    isRecording = false;
-                    recBtn.setText("● НАЧАТЬ ЗАПИСЬ");
-                    statusTv.setText("ЗАПИСЬ СОХРАНЕНА!");
-                    refreshRecords.run();
-                }
-            }
-        });
-
-        refreshRecords.run();
-        scroll.addView(list);
-        layout.addView(scroll);
-        return layout;
-    }
-
-    public void playAudioFile(File f, TextView statusOptional) {
-        try {
-            if (activeAudioPlayer != null) {
-                activeAudioPlayer.stop();
-                activeAudioPlayer.release();
-            }
-            activeAudioPlayer = new MediaPlayer();
-            activeAudioPlayer.setDataSource(f.getAbsolutePath());
-            activeAudioPlayer.prepare();
-            activeAudioPlayer.start();
-            if (statusOptional != null) statusOptional.setText("ИГРАЕТ: " + f.getName());
-            Toast.makeText(ctx, "Воспроизведение: " + f.getName(), Toast.LENGTH_SHORT).show();
-        } catch (Exception e) {
-            Toast.makeText(ctx, "Ошибка воспроизведения", Toast.LENGTH_SHORT).show();
+        if (bt != null && bt.isEnabled()) {
+            loadPairedAndStartDiscovery.run();
+        } else {
+            btStatus.setText("Нажмите кнопку выше, чтобы включить Bluetooth.");
         }
+
+        scroll.addView(list);
+        layout.addView(scroll);
+        return layout;
     }
 
     // 7. СБРОС НАСТРОЕК
@@ -840,10 +1010,11 @@ public class NanoBuiltInApps {
                             public void onClick(DialogInterface dialog, int which) {
                                 try {
                                     ctx.sendBroadcast(new Intent("android.intent.action.MASTER_CLEAR"));
-                                } catch (Exception ignored) {}
-                                try {
-                                    ctx.startActivity(new Intent(Settings.ACTION_PRIVACY_SETTINGS));
-                                } catch (Exception ignored) {}
+                                } catch (Exception e) {
+                                    try {
+                                        ctx.startActivity(new Intent(Settings.ACTION_PRIVACY_SETTINGS));
+                                    } catch (Exception ignored) {}
+                                }
                             }
                         })
                         .setNegativeButton("Отмена", null)

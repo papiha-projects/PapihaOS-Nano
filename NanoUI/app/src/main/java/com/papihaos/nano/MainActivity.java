@@ -2,15 +2,16 @@ package com.papihaos.nano;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.bluetooth.BluetoothAdapter;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
-import android.database.Cursor;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Typeface;
+import android.hardware.Camera;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.net.Uri;
@@ -18,10 +19,9 @@ import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Environment;
-import android.provider.MediaStore;
+import android.os.Handler;
 import android.provider.Settings;
-import android.telephony.TelephonyManager;
-import android.text.InputType;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -32,6 +32,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -45,107 +46,136 @@ import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Calendar;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
 
+    private static final String PREFS_NAME = "papihaos_nano_prefs";
+    private static final String KEY_TILES = "nano_tiles_v4";
+
+    private static final String DEFAULT_TILES =
+            "sys_phone|ТЕЛЕФОН\n" +
+                    "sys_sms|СООБЩЕНИЯ\n" +
+                    "sys_apps|ПРИЛОЖЕНИЯ\n" +
+                    "sys_market|ODDMARKET\n" +
+                    "sys_settings|НАСТРОЙКИ\n" +
+                    "sys_camera|КАМЕРА\n" +
+                    "sys_gallery|ГАЛЕРЕЯ\n" +
+                    "sys_recorder|ДИКТОФОН\n" +
+                    "sys_player|ПЛЕЕР\n" +
+                    "sys_files|ФАЙЛЫ\n" +
+                    "sys_calc|КАЛЬКУЛЯТОР\n" +
+                    "sys_cal|КАЛЕНДАРЬ\n" +
+                    "sys_notes|ЗАМЕТКИ";
+
     private NanoTheme theme;
     private NanoLockScreen lockScreen;
     private NanoBuiltInApps builtInApps;
     private SharedPreferences prefs;
 
-    private FrameLayout rootFrame;
-    private LinearLayout homeContainer;
-    private TextView trayBar;
-    private LinearLayout pagesContainer;
-    private TextView pageIndicator;
-    private FrameLayout appOverlay;
-    private FrameLayout shadeOverlay;
-    private FrameLayout lockOverlay;
+    private FrameLayout rootContainer;
+    private LinearLayout homeLayout;
+    private TextView trayClockView;
+    private TextView pageIndicatorView;
+    private FrameLayout pageHost;
 
-    private int currentPage = 0;
-    private int totalPages = 1;
-    private boolean isEditMode = false;
-    private boolean isLockVisible = false;
+    private View lockOverlayView = null;
+    private View shadeView = null;
+    private View activeSubScreen = null;
+
     private final List<TileItem> tiles = new ArrayList<TileItem>();
+    private int currentPage = 0;
+    private boolean editMode = false;
 
-    private float touchStartX = 0f;
-    private float touchStartY = 0f;
-    private boolean isSwipingPage = false;
+    private float swipeStartX = 0f;
+    private float swipeStartY = 0f;
+    private int swipeMode = 0; // 0 = нет, 1 = страницы, 2 = шторка
 
-    private MediaPlayer mediaPlayer;
-    private BroadcastReceiver powerReceiver;
+    private Camera torchCamera = null;
+    private boolean torchOn = false;
+    private MediaPlayer activePlayer = null;
+
+    private final Handler uiHandler = new Handler();
+    private final Runnable clockTicker = new Runnable() {
+        @Override
+        public void run() {
+            updateTrayStatus();
+            uiHandler.postDelayed(this, 10000);
+        }
+    };
+
+    private final BroadcastReceiver screenOffReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                showLockScreen();
+            }
+        }
+    };
 
     private static class TileItem {
-        String title;
-        String actionType;
-        String payload;
+        String id;
+        String label;
 
-        TileItem(String title, String actionType, String payload) {
-            this.title = title;
-            this.actionType = actionType;
-            this.payload = payload;
+        TileItem(String id, String label) {
+            this.id = id;
+            this.label = label;
         }
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().setFlags(
                 WindowManager.LayoutParams.FLAG_FULLSCREEN |
-                        WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
-                        WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD,
+                        WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD |
+                        WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
                 WindowManager.LayoutParams.FLAG_FULLSCREEN |
-                        WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
-                        WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+                        WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD |
+                        WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
         );
 
+        prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         theme = new NanoTheme(this);
         lockScreen = new NanoLockScreen(this, theme);
         builtInApps = new NanoBuiltInApps(this, theme);
-        prefs = getSharedPreferences("papihaos_nano_prefs", MODE_PRIVATE);
+
+        rootContainer = new FrameLayout(this);
+        rootContainer.setBackgroundColor(theme.bgColor);
+        setContentView(rootContainer);
 
         loadTiles();
-        buildRootUI();
-        applyThemeColors();
-        buildPages();
-        registerPowerReceiver();
-    }
+        buildHomeLayout();
+        rootContainer.addView(homeLayout);
 
-    private void registerPowerReceiver() {
-        powerReceiver = new BroadcastReceiver() {
-            @Override
-            public void onReceive(Context context, Intent intent) {
-                String act = intent.getAction();
-                if (Intent.ACTION_SCREEN_OFF.equals(act) || Intent.ACTION_SCREEN_ON.equals(act)) {
-                    showLockScreen();
-                }
-            }
-        };
-        IntentFilter filter = new IntentFilter();
-        filter.addAction(Intent.ACTION_SCREEN_OFF);
-        filter.addAction(Intent.ACTION_SCREEN_ON);
-        registerReceiver(powerReceiver, filter);
+        IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        registerReceiver(screenOffReceiver, filter);
+
+        uiHandler.post(clockTicker);
+        showLockScreen();
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        if (powerReceiver != null) {
-            try {
-                unregisterReceiver(powerReceiver);
-            } catch (Exception ignored) {}
+        uiHandler.removeCallbacks(clockTicker);
+        try {
+            unregisterReceiver(screenOffReceiver);
+        } catch (Exception ignored) {
         }
-        if (builtInApps != null) builtInApps.cleanup();
-        if (mediaPlayer != null) {
-            try {
-                mediaPlayer.release();
-            } catch (Exception ignored) {}
+        if (builtInApps != null) {
+            builtInApps.cleanup();
         }
+        releaseTorch();
+        stopAudio();
     }
 
     @Override
@@ -156,380 +186,1260 @@ public class MainActivity extends Activity {
                     WindowManager.LayoutParams.FLAG_FULLSCREEN,
                     WindowManager.LayoutParams.FLAG_FULLSCREEN
             );
-            updateTrayStatus();
         }
-    }
-
-    private void loadTiles() {
-        tiles.clear();
-        String saved = prefs.getString("tiles_v2", null);
-        if (saved == null || saved.trim().isEmpty()) {
-            tiles.add(new TileItem("ТЕЛЕФОН", "BUILTIN", "PHONE"));
-            tiles.add(new TileItem("СООБЩЕНИЯ", "BUILTIN", "SMS"));
-            tiles.add(new TileItem("КАМЕРА", "BUILTIN", "CAMERA"));
-            tiles.add(new TileItem("ГАЛЕРЕЯ", "BUILTIN", "GALLERY"));
-            tiles.add(new TileItem("ДИКТОФОН", "BUILTIN", "RECORDER"));
-            tiles.add(new TileItem("НАСТРОЙКИ", "BUILTIN", "SETTINGS"));
-
-            tiles.add(new TileItem("ФАЙЛЫ", "BUILTIN", "FILES"));
-            tiles.add(new TileItem("ЗАМЕТКИ", "BUILTIN", "NOTES"));
-            tiles.add(new TileItem("КАЛЬКУЛЯТОР", "BUILTIN", "CALC"));
-            tiles.add(new TileItem("КАЛЕНДАРЬ", "BUILTIN", "CALENDAR"));
-            tiles.add(new TileItem("ПЛЕЕР", "BUILTIN", "MUSIC"));
-            tiles.add(new TileItem("BOOT ANDROID", "BUILTIN", "BOOT_ANDROID"));
-            saveTiles();
-        } else {
-            String[] rows = saved.split(";;");
-            for (String row : rows) {
-                if (row.trim().isEmpty()) continue;
-                String[] parts = row.split("\\|", -1);
-                if (parts.length >= 3) {
-                    tiles.add(new TileItem(parts[0], parts[1], parts[2]));
-                }
-            }
-        }
-    }
-
-    private void saveTiles() {
-        StringBuilder sb = new StringBuilder();
-        for (TileItem t : tiles) {
-            sb.append(t.title.replace("|", " ").replace(";;", " "))
-                    .append("|").append(t.actionType)
-                    .append("|").append(t.payload).append(";;");
-        }
-        prefs.edit().putString("tiles_v2", sb.toString()).commit();
-    }
-
-    private void buildRootUI() {
-        rootFrame = new FrameLayout(this);
-
-        homeContainer = new LinearLayout(this);
-        homeContainer.setOrientation(LinearLayout.VERTICAL);
-
-        trayBar = new TextView(this);
-        trayBar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        trayBar.setTypeface(Typeface.DEFAULT_BOLD);
-        trayBar.setGravity(Gravity.CENTER);
-        trayBar.setPadding(theme.dp(this, 6), theme.dp(this, 6), theme.dp(this, 6), theme.dp(this, 6));
-        trayBar.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                openShade();
-            }
-        });
-        homeContainer.addView(trayBar);
-
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(theme.dp(this, 10), theme.dp(this, 6), theme.dp(this, 10), theme.dp(this, 4));
-
-        TextView brand = new TextView(this);
-        brand.setText("PAPIHAOS NANO");
-        brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        brand.setTypeface(Typeface.DEFAULT_BOLD);
-        brand.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        final TextView editBtn = theme.button(this, "ПРАВКА", false);
-        editBtn.setPadding(theme.dp(this, 8), theme.dp(this, 4), theme.dp(this, 8), theme.dp(this, 4));
-        editBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                isEditMode = !isEditMode;
-                editBtn.setText(isEditMode ? "ГОТОВО" : "ПРАВКА");
-                buildPages();
-            }
-        });
-
-        header.addView(brand);
-        header.addView(editBtn);
-        homeContainer.addView(header);
-
-        pagesContainer = new LinearLayout(this);
-        pagesContainer.setOrientation(LinearLayout.VERTICAL);
-        pagesContainer.setPadding(theme.dp(this, 8), theme.dp(this, 4), theme.dp(this, 8), theme.dp(this, 4));
-        pagesContainer.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        homeContainer.addView(pagesContainer);
-
-        pageIndicator = new TextView(this);
-        pageIndicator.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        pageIndicator.setTypeface(Typeface.DEFAULT_BOLD);
-        pageIndicator.setGravity(Gravity.CENTER);
-        pageIndicator.setPadding(0, theme.dp(this, 2), 0, theme.dp(this, 6));
-        homeContainer.addView(pageIndicator);
-
-        appOverlay = new FrameLayout(this);
-        appOverlay.setVisibility(View.GONE);
-
-        shadeOverlay = new FrameLayout(this);
-        shadeOverlay.setVisibility(View.GONE);
-
-        lockOverlay = new FrameLayout(this);
-        lockOverlay.setVisibility(View.GONE);
-
-        rootFrame.addView(homeContainer);
-        rootFrame.addView(appOverlay);
-        rootFrame.addView(shadeOverlay);
-        rootFrame.addView(lockOverlay);
-
-        setContentView(rootFrame);
-        updateTrayStatus();
-    }
-
-    private void updateTrayStatus() {
-        if (trayBar == null) return;
-        int bat = 100;
-        try {
-            Intent i = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-            if (i != null) {
-                int l = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-                int s = i.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
-                if (l >= 0 && s > 0) bat = (l * 100) / s;
-            }
-        } catch (Exception ignored) {}
-        String time = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
-        trayBar.setText("▼  " + time + "  •  ШТОРКА  •  АКБ " + bat + "%  ▼");
-    }
-
-    private void applyThemeColors() {
-        rootFrame.setBackgroundColor(theme.bgColor);
-        homeContainer.setBackgroundColor(theme.bgColor);
-        trayBar.setBackgroundColor(theme.fgColor);
-        trayBar.setTextColor(theme.bgColor);
-        pageIndicator.setTextColor(theme.fgColor);
-
-        LinearLayout header = (LinearLayout) homeContainer.getChildAt(1);
-        TextView brand = (TextView) header.getChildAt(0);
-        brand.setTextColor(theme.fgColor);
-        TextView editBtn = (TextView) header.getChildAt(1);
-        editBtn.setTextColor(theme.fgColor);
-        editBtn.setBackgroundDrawable(theme.card(this, false));
     }
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (lockOverlay.getVisibility() == View.VISIBLE ||
-                shadeOverlay.getVisibility() == View.VISIBLE ||
-                appOverlay.getVisibility() == View.VISIBLE) {
-            return super.dispatchTouchEvent(ev);
-        }
-
-        int action = ev.getAction();
-        if (action == MotionEvent.ACTION_DOWN) {
-            touchStartX = ev.getX();
-            touchStartY = ev.getY();
-            isSwipingPage = false;
-        } else if (action == MotionEvent.ACTION_MOVE) {
-            float dx = ev.getX() - touchStartX;
-            float dy = ev.getY() - touchStartY;
-            if (Math.abs(dx) > theme.dp(this, 32) && Math.abs(dx) > Math.abs(dy)) {
-                isSwipingPage = true;
-            }
-        } else if (action == MotionEvent.ACTION_UP) {
-            float dx = ev.getX() - touchStartX;
-            float dy = ev.getY() - touchStartY;
-
-            if (touchStartY < theme.dp(this, 45) && dy > theme.dp(this, 35)) {
-                openShade();
-                return true;
-            }
-
-            if (isSwipingPage || (Math.abs(dx) > theme.dp(this, 40) && Math.abs(dx) > Math.abs(dy))) {
-                if (dx < 0 && currentPage < totalPages - 1) {
-                    currentPage++;
-                    buildPages();
-                } else if (dx > 0 && currentPage > 0) {
-                    currentPage--;
-                    buildPages();
+        if (lockOverlayView == null && shadeView == null && activeSubScreen == null) {
+            int action = ev.getAction();
+            if (action == MotionEvent.ACTION_DOWN) {
+                swipeStartX = ev.getX();
+                swipeStartY = ev.getY();
+                swipeMode = 0;
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                float dx = ev.getX() - swipeStartX;
+                float dy = ev.getY() - swipeStartY;
+                if (swipeMode == 0) {
+                    if (Math.abs(dx) > theme.dp(this, 32) && Math.abs(dx) > Math.abs(dy) * 1.4f) {
+                        swipeMode = 1;
+                        MotionEvent cancel = MotionEvent.obtain(ev);
+                        cancel.setAction(MotionEvent.ACTION_CANCEL);
+                        super.dispatchTouchEvent(cancel);
+                        cancel.recycle();
+                    } else if (dy > theme.dp(this, 36) && Math.abs(dy) > Math.abs(dx) * 1.4f) {
+                        swipeMode = 2;
+                        MotionEvent cancel = MotionEvent.obtain(ev);
+                        cancel.setAction(MotionEvent.ACTION_CANCEL);
+                        super.dispatchTouchEvent(cancel);
+                        cancel.recycle();
+                    }
                 }
-                isSwipingPage = false;
-                return true;
+            } else if (action == MotionEvent.ACTION_UP) {
+                if (swipeMode == 1) {
+                    float dx = ev.getX() - swipeStartX;
+                    int totalPages = Math.max(1, (int) Math.ceil(tiles.size() / 6.0));
+                    if (dx < -theme.dp(this, 35) && currentPage < totalPages - 1) {
+                        currentPage++;
+                        renderCurrentPage();
+                    } else if (dx > theme.dp(this, 35) && currentPage > 0) {
+                        currentPage--;
+                        renderCurrentPage();
+                    }
+                    swipeMode = 0;
+                    return true;
+                } else if (swipeMode == 2) {
+                    float dy = ev.getY() - swipeStartY;
+                    if (dy > theme.dp(this, 45)) {
+                        openShade();
+                    }
+                    swipeMode = 0;
+                    return true;
+                }
             }
         }
         return super.dispatchTouchEvent(ev);
     }
 
-    private void buildPages() {
-        pagesContainer.removeAllViews();
-        int perPage = 6;
-        int countWithAdd = isEditMode ? tiles.size() + 1 : tiles.size();
-        totalPages = Math.max(1, (int) Math.ceil(countWithAdd / (double) perPage));
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (lockOverlayView != null) {
+                return true;
+            }
+            if (shadeView != null) {
+                closeShade();
+                return true;
+            }
+            if (activeSubScreen != null) {
+                closeSubScreen();
+                return true;
+            }
+            if (editMode) {
+                editMode = false;
+                renderCurrentPage();
+                return true;
+            }
+            if (currentPage != 0) {
+                currentPage = 0;
+                renderCurrentPage();
+                return true;
+            }
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_MENU) {
+            if (lockOverlayView == null) {
+                if (shadeView == null) openShade();
+                else closeShade();
+            }
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    private void buildHomeLayout() {
+        homeLayout = new LinearLayout(this);
+        homeLayout.setOrientation(LinearLayout.VERTICAL);
+        homeLayout.setBackgroundColor(theme.bgColor);
+        homeLayout.setPadding(theme.dp(this, 8), theme.dp(this, 6), theme.dp(this, 8), theme.dp(this, 6));
+        homeLayout.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout topTray = new LinearLayout(this);
+        topTray.setOrientation(LinearLayout.HORIZONTAL);
+        topTray.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.bottomMargin = theme.dp(this, 6);
+        topTray.setLayoutParams(tlp);
+
+        trayClockView = new TextView(this);
+        trayClockView.setTextColor(theme.fgColor);
+        trayClockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        trayClockView.setTypeface(Typeface.DEFAULT_BOLD);
+        trayClockView.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        trayClockView.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openShade();
+            }
+        });
+
+        TextView shadeBtn = theme.button(this, "≡", false);
+        shadeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        shadeBtn.setPadding(theme.dp(this, 10), theme.dp(this, 4), theme.dp(this, 10), theme.dp(this, 4));
+        shadeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openShade();
+            }
+        });
+
+        topTray.addView(trayClockView);
+        topTray.addView(shadeBtn);
+        homeLayout.addView(topTray);
+
+        pageHost = new FrameLayout(this);
+        pageHost.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        homeLayout.addView(pageHost);
+
+        LinearLayout bottomBar = new LinearLayout(this);
+        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
+        bottomBar.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = theme.dp(this, 6);
+        bottomBar.setLayoutParams(blp);
+
+        pageIndicatorView = new TextView(this);
+        pageIndicatorView.setTextColor(theme.fgColor);
+        pageIndicatorView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        pageIndicatorView.setTypeface(Typeface.DEFAULT_BOLD);
+        pageIndicatorView.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView addTileBtn = theme.button(this, "+ ПЛИТКА", false);
+        addTileBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        addTileBtn.setPadding(theme.dp(this, 8), theme.dp(this, 5), theme.dp(this, 8), theme.dp(this, 5));
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.rightMargin = theme.dp(this, 6);
+        addTileBtn.setLayoutParams(alp);
+        addTileBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showAddTileDialog();
+            }
+        });
+
+        TextView editToggleBtn = theme.button(this, "РЕД.", false);
+        editToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        editToggleBtn.setPadding(theme.dp(this, 8), theme.dp(this, 5), theme.dp(this, 8), theme.dp(this, 5));
+        editToggleBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                editMode = !editMode;
+                renderCurrentPage();
+            }
+        });
+
+        bottomBar.addView(pageIndicatorView);
+        bottomBar.addView(addTileBtn);
+        bottomBar.addView(editToggleBtn);
+        homeLayout.addView(bottomBar);
+
+        updateTrayStatus();
+        renderCurrentPage();
+    }
+
+    private void renderCurrentPage() {
+        if (pageHost == null) return;
+        pageHost.removeAllViews();
+
+        int pageSize = 6;
+        int totalPages = Math.max(1, (int) Math.ceil(tiles.size() / (double) pageSize));
         if (currentPage >= totalPages) currentPage = totalPages - 1;
+        if (currentPage < 0) currentPage = 0;
 
-        int start = currentPage * perPage;
-        int end = Math.min(start + perPage, countWithAdd);
+        if (pageIndicatorView != null) {
+            String suffix = editMode ? "  •  РЕЖИМ РЕД." : "";
+            pageIndicatorView.setText("СТР. " + (currentPage + 1) + " / " + totalPages + suffix);
+        }
 
-        for (int rowIdx = 0; rowIdx < 3; rowIdx++) {
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        int start = currentPage * pageSize;
+        int rows = 3;
+        int cols = 2;
+
+        for (int r = 0; r < rows; r++) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-            rlp.bottomMargin = theme.dp(this, 6);
+            if (r < rows - 1) rlp.bottomMargin = theme.dp(this, 6);
             row.setLayoutParams(rlp);
 
-            for (int colIdx = 0; colIdx < 2; colIdx++) {
-                final int idx = start + rowIdx * 2 + colIdx;
+            for (int c = 0; c < cols; c++) {
+                final int idx = start + r * cols + c;
                 LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-                clp.leftMargin = theme.dp(this, 3);
-                clp.rightMargin = theme.dp(this, 3);
+                if (c == 0) clp.rightMargin = theme.dp(this, 3);
+                else clp.leftMargin = theme.dp(this, 3);
 
                 if (idx < tiles.size()) {
                     final TileItem item = tiles.get(idx);
-                    String label = isEditMode ? ("[✕] " + item.title) : item.title;
-                    TextView btn = theme.button(this, label, false);
-                    btn.setLayoutParams(clp);
-                    btn.setOnClickListener(new View.OnClickListener() {
+                    String btnLabel = editMode ? ("✎ " + item.label) : item.label;
+                    TextView tileBtn = theme.button(this, btnLabel, editMode);
+                    tileBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    tileBtn.setLayoutParams(clp);
+                    tileBtn.setOnClickListener(new View.OnClickListener() {
                         @Override
                         public void onClick(View v) {
-                            if (isEditMode) {
-                                tiles.remove(idx);
-                                saveTiles();
-                                buildPages();
+                            if (editMode) {
+                                showTileEditDialog(idx);
                             } else {
-                                launchTile(item);
+                                handleTileClick(item);
                             }
                         }
                     });
-                    row.addView(btn);
-                } else if (isEditMode && idx == tiles.size()) {
-                    TextView addBtn = theme.button(this, "+ ДОБАВИТЬ", true);
-                    addBtn.setLayoutParams(clp);
-                    addBtn.setOnClickListener(new View.OnClickListener() {
+                    tileBtn.setOnLongClickListener(new View.OnLongClickListener() {
                         @Override
-                        public void onClick(View v) {
-                            showAddTileDialog();
+                        public boolean onLongClick(View v) {
+                            showTileEditDialog(idx);
+                            return true;
                         }
                     });
-                    row.addView(addBtn);
+                    row.addView(tileBtn);
+                } else {
+                    View emptySlot = new View(this);
+                    emptySlot.setLayoutParams(clp);
+                    row.addView(emptySlot);
+                }
+            }
+            grid.addView(row);
+        }
+
+        pageHost.addView(grid);
+    }
+
+    private void updateTrayStatus() {
+        if (trayClockView == null) return;
+        String timeStr = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
+        int batPercent = 100;
+        try {
+            Intent batIntent = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (batIntent != null) {
+                int level = batIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = batIntent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+                if (level >= 0 && scale > 0) {
+                    batPercent = (level * 100) / scale;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        trayClockView.setText("PAPIHAOS NANO  •  " + timeStr + "  •  " + batPercent + "%");
+    }
+
+    private void showLockScreen() {
+        if (lockOverlayView != null || lockScreen == null || rootContainer == null) return;
+        lockOverlayView = lockScreen.buildLockView(new Runnable() {
+            @Override
+            public void run() {
+                if (lockOverlayView != null) {
+                    rootContainer.removeView(lockOverlayView);
+                    lockOverlayView = null;
+                    updateTrayStatus();
+                }
+            }
+        });
+        rootContainer.addView(lockOverlayView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void applyThemeColors() {
+        if (rootContainer == null) return;
+        rootContainer.setBackgroundColor(theme.bgColor);
+        if (homeLayout != null) {
+            rootContainer.removeView(homeLayout);
+        }
+        buildHomeLayout();
+        rootContainer.addView(homeLayout, 0);
+    }
+
+    private void handleTileClick(TileItem item) {
+        String id = item.id;
+        Runnable onBack = new Runnable() {
+            @Override
+            public void run() {
+                closeSubScreen();
+            }
+        };
+
+        if ("sys_phone".equals(id)) {
+            openPhoneApp();
+        } else if ("sys_sms".equals(id)) {
+            openSubScreen(builtInApps.buildSmsView(onBack));
+        } else if ("sys_apps".equals(id)) {
+            openUserAppsDrawer();
+        } else if ("sys_market".equals(id)) {
+            launchOddMarket();
+        } else if ("sys_settings".equals(id)) {
+            openNanoSettings();
+        } else if ("sys_camera".equals(id)) {
+            openSubScreen(builtInApps.buildCameraView(onBack));
+        } else if ("sys_gallery".equals(id)) {
+            openSubScreen(builtInApps.buildGalleryView(onBack));
+        } else if ("sys_recorder".equals(id)) {
+            openSubScreen(builtInApps.buildRecorderView(onBack));
+        } else if ("sys_player".equals(id)) {
+            openMusicPlayerApp();
+        } else if ("sys_files".equals(id)) {
+            openFileManager(Environment.getExternalStorageDirectory());
+        } else if ("sys_calc".equals(id)) {
+            openCalculatorApp();
+        } else if ("sys_cal".equals(id)) {
+            openCalendarApp();
+        } else if ("sys_notes".equals(id)) {
+            openNotesApp();
+        } else if ("sys_browser".equals(id)) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("http://ya.ru")));
+            } catch (Exception e) {
+                Toast.makeText(this, "Браузер не найден", Toast.LENGTH_SHORT).show();
+            }
+        } else {
+            try {
+                Intent launch = getPackageManager().getLaunchIntentForPackage(id);
+                if (launch != null) startActivity(launch);
+                else Toast.makeText(this, "Приложение не установлено", Toast.LENGTH_SHORT).show();
+            } catch (Exception e) {
+                Toast.makeText(this, "Ошибка запуска", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    private void openPhoneApp() {
+        LinearLayout layout = makeSubPageHeader("ТЕЛЕФОН");
+        final StringBuilder number = new StringBuilder();
+
+        LinearLayout displayRow = new LinearLayout(this);
+        displayRow.setOrientation(LinearLayout.HORIZONTAL);
+        displayRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.bottomMargin = theme.dp(this, 8);
+        displayRow.setLayoutParams(dlp);
+
+        final TextView numberView = new TextView(this);
+        numberView.setHint("Введите номер");
+        numberView.setTextColor(theme.fgColor);
+        numberView.setHintTextColor(theme.fgColor);
+        numberView.setBackgroundDrawable(theme.card(this, false));
+        numberView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        numberView.setTypeface(Typeface.DEFAULT_BOLD);
+        numberView.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        numberView.setPadding(theme.dp(this, 10), theme.dp(this, 10), theme.dp(this, 10), theme.dp(this, 10));
+        numberView.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView delBtn = theme.button(this, "<", false);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        blp.leftMargin = theme.dp(this, 6);
+        delBtn.setLayoutParams(blp);
+        delBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (number.length() > 0) {
+                    number.deleteCharAt(number.length() - 1);
+                    numberView.setText(number.toString());
+                }
+            }
+        });
+        delBtn.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                number.setLength(0);
+                numberView.setText("");
+                return true;
+            }
+        });
+
+        displayRow.addView(numberView);
+        displayRow.addView(delBtn);
+        layout.addView(displayRow);
+
+        String[][] keys = {{"1", "2", "3"}, {"4", "5", "6"}, {"7", "8", "9"}, {"*", "0", "#"}};
+        LinearLayout pad = new LinearLayout(this);
+        pad.setOrientation(LinearLayout.VERTICAL);
+        pad.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        for (String[] rowKeys : keys) {
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+            rlp.bottomMargin = theme.dp(this, 4);
+            r.setLayoutParams(rlp);
+
+            for (final String k : rowKeys) {
+                TextView btn = theme.button(this, k, false);
+                btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+                LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                klp.leftMargin = theme.dp(this, 2);
+                klp.rightMargin = theme.dp(this, 2);
+                btn.setLayoutParams(klp);
+                btn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        number.append(k);
+                        numberView.setText(number.toString());
+                    }
+                });
+                if ("0".equals(k)) {
+                    btn.setOnLongClickListener(new View.OnLongClickListener() {
+                        @Override
+                        public boolean onLongClick(View v) {
+                            number.append("+");
+                            numberView.setText(number.toString());
+                            return true;
+                        }
+                    });
+                }
+                r.addView(btn);
+            }
+            pad.addView(r);
+        }
+        layout.addView(pad);
+
+        TextView callBtn = theme.button(this, "ПОЗВОНИТЬ", true);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = theme.dp(this, 6);
+        callBtn.setLayoutParams(clp);
+        callBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String num = number.toString().trim();
+                if (num.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "Введите номер", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                try {
+                    startActivity(new Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(num))));
+                } catch (Exception e) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(num))));
+                    } catch (Exception ex) {
+                        Toast.makeText(MainActivity.this, "Вызов недоступен", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            }
+        });
+        layout.addView(callBtn);
+        openSubScreen(layout);
+    }
+
+    private void openMusicPlayerApp() {
+        LinearLayout layout = makeSubPageHeader("АУДИОПЛЕЕР");
+
+        final TextView nowPlaying = new TextView(this);
+        nowPlaying.setText("Выберите трек из списка");
+        nowPlaying.setTextColor(theme.fgColor);
+        nowPlaying.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        nowPlaying.setTypeface(Typeface.DEFAULT_BOLD);
+        nowPlaying.setBackgroundDrawable(theme.card(this, false));
+        nowPlaying.setPadding(theme.dp(this, 8), theme.dp(this, 8), theme.dp(this, 8), theme.dp(this, 8));
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.bottomMargin = theme.dp(this, 6);
+        nowPlaying.setLayoutParams(nlp);
+        layout.addView(nowPlaying);
+
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.bottomMargin = theme.dp(this, 8);
+        controls.setLayoutParams(clp);
+
+        final TextView pauseBtn = theme.button(this, "ПАУЗА / ПУСК", false);
+        pauseBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        pauseBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (activePlayer != null) {
+                    if (activePlayer.isPlaying()) {
+                        activePlayer.pause();
+                        pauseBtn.setText("ПРОДОЛЖИТЬ");
+                    } else {
+                        activePlayer.start();
+                        pauseBtn.setText("ПАУЗА");
+                    }
+                }
+            }
+        });
+
+        TextView stopBtn = theme.button(this, "СТОП", true);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        slp.leftMargin = theme.dp(this, 6);
+        stopBtn.setLayoutParams(slp);
+        stopBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                stopAudio();
+                nowPlaying.setText("Остановлено");
+                pauseBtn.setText("ПАУЗА / ПУСК");
+            }
+        });
+
+        controls.addView(pauseBtn);
+        controls.addView(stopBtn);
+        layout.addView(controls);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        List<File> tracks = new ArrayList<File>();
+        collectAudioFiles(Environment.getExternalStorageDirectory(), tracks, 0);
+
+        if (tracks.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("Аудиофайлы (.mp3, .wav, .ogg) не найдены.");
+            empty.setTextColor(theme.fgColor);
+            list.addView(empty);
+        } else {
+            for (final File f : tracks) {
+                TextView row = theme.button(this, f.getName(), false);
+                row.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.bottomMargin = theme.dp(this, 5);
+                row.setLayoutParams(rlp);
+                row.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        stopAudio();
+                        try {
+                            activePlayer = new MediaPlayer();
+                            activePlayer.setDataSource(f.getAbsolutePath());
+                            activePlayer.prepare();
+                            activePlayer.start();
+                            nowPlaying.setText("Играет: " + f.getName());
+                            pauseBtn.setText("ПАУЗА");
+                        } catch (Exception e) {
+                            Toast.makeText(MainActivity.this, "Ошибка воспроизведения", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+                list.addView(row);
+            }
+        }
+        scroll.addView(list);
+        layout.addView(scroll);
+        openSubScreen(layout);
+    }
+
+    private void collectAudioFiles(File dir, List<File> out, int depth) {
+        if (depth > 3 || dir == null || !dir.exists() || out.size() > 100) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.isDirectory() && !f.getName().startsWith(".")) {
+                collectAudioFiles(f, out, depth + 1);
+            } else {
+                String n = f.getName().toLowerCase();
+                if (n.endsWith(".mp3") || n.endsWith(".wav") || n.endsWith(".ogg") || n.endsWith(".m4a")) {
+                    out.add(f);
+                }
+            }
+        }
+    }
+
+    private void openFileManager(final File dir) {
+        final File targetDir = (dir != null && dir.exists()) ? dir : Environment.getExternalStorageDirectory();
+        LinearLayout layout = makeSubPageHeader("ФАЙЛЫ");
+
+        TextView pathTv = new TextView(this);
+        pathTv.setText(targetDir != null ? targetDir.getAbsolutePath() : "/sdcard");
+        pathTv.setTextColor(theme.fgColor);
+        pathTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        pathTv.setPadding(0, 0, 0, theme.dp(this, 6));
+        layout.addView(pathTv);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        final File parent = (targetDir != null) ? targetDir.getParentFile() : null;
+        if (parent != null && parent.canRead()) {
+            TextView upBtn = theme.button(this, "⬆ .. (НА УРОВЕНЬ ВЫШЕ)", false);
+            upBtn.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            ulp.bottomMargin = theme.dp(this, 6);
+            upBtn.setLayoutParams(ulp);
+            upBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openFileManager(parent);
+                }
+            });
+            list.addView(upBtn);
+        }
+
+        File[] rawFiles = (targetDir != null) ? targetDir.listFiles() : null;
+        if (rawFiles == null || rawFiles.length == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("Папка пуста или недоступна.");
+            empty.setTextColor(theme.fgColor);
+            list.addView(empty);
+        } else {
+            List<File> items = new ArrayList<File>(Arrays.asList(rawFiles));
+            Collections.sort(items, new Comparator<File>() {
+                @Override
+                public int compare(File a, File b) {
+                    if (a.isDirectory() && !b.isDirectory()) return -1;
+                    if (!a.isDirectory() && b.isDirectory()) return 1;
+                    return a.getName().compareToIgnoreCase(b.getName());
+                }
+            });
+
+            for (final File f : items) {
+                String prefix = f.isDirectory() ? "📁 " : "📄 ";
+                TextView row = theme.button(this, prefix + f.getName(), false);
+                row.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.bottomMargin = theme.dp(this, 5);
+                row.setLayoutParams(rlp);
+                row.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (f.isDirectory()) {
+                            openFileManager(f);
+                        } else {
+                            openFileSmart(f, targetDir);
+                        }
+                    }
+                });
+                list.addView(row);
+            }
+        }
+
+        scroll.addView(list);
+        layout.addView(scroll);
+        openSubScreen(layout);
+    }
+
+    private void openNotesApp() {
+        File dir = new File(Environment.getExternalStorageDirectory(), "PapihaOS/Notes");
+        if (!dir.exists() && !dir.mkdirs()) {
+            dir = new File(getFilesDir(), "Notes");
+            if (!dir.exists()) dir.mkdirs();
+        }
+        final File notesDir = dir;
+
+        LinearLayout layout = makeSubPageHeader("ЗАМЕТКИ");
+
+        TextView newNoteBtn = theme.button(this, "+ СОЗДАТЬ ЗАМЕТКУ", true);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.bottomMargin = theme.dp(this, 8);
+        newNoteBtn.setLayoutParams(nlp);
+        newNoteBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openNoteEditor(notesDir, null);
+            }
+        });
+        layout.addView(newNoteBtn);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        File[] files = notesDir.listFiles();
+        if (files == null || files.length == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("Заметок пока нет. Нажмите «Создать заметку».");
+            empty.setTextColor(theme.fgColor);
+            list.addView(empty);
+        } else {
+            Arrays.sort(files, new Comparator<File>() {
+                @Override
+                public int compare(File a, File b) {
+                    return Long.valueOf(b.lastModified()).compareTo(a.lastModified());
+                }
+            });
+
+            for (final File noteFile : files) {
+                if (!noteFile.isFile()) continue;
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.bottomMargin = theme.dp(this, 6);
+                row.setLayoutParams(rlp);
+
+                String displayTitle = noteFile.getName().replace(".txt", "");
+                TextView openBtn = theme.button(this, "📝 " + displayTitle, false);
+                openBtn.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+                openBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                openBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        openNoteEditor(notesDir, noteFile);
+                    }
+                });
+
+                TextView delBtn = theme.button(this, "Х", true);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                dlp.leftMargin = theme.dp(this, 6);
+                delBtn.setLayoutParams(dlp);
+                delBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        noteFile.delete();
+                        openNotesApp();
+                    }
+                });
+
+                row.addView(openBtn);
+                row.addView(delBtn);
+                list.addView(row);
+            }
+        }
+
+        scroll.addView(list);
+        layout.addView(scroll);
+        openSubScreen(layout);
+    }
+
+    private void openNoteEditor(final File notesDir, final File existingFile) {
+        LinearLayout layout = makeSubPageHeader(existingFile != null ? "РЕДАКТОР ЗАМЕТКИ" : "НОВАЯ ЗАМЕТКА");
+
+        final EditText titleInput = new EditText(this);
+        titleInput.setHint("Заголовок...");
+        titleInput.setTextColor(theme.fgColor);
+        titleInput.setHintTextColor(theme.fgColor);
+        titleInput.setBackgroundDrawable(theme.card(this, false));
+        titleInput.setPadding(theme.dp(this, 8), theme.dp(this, 8), theme.dp(this, 8), theme.dp(this, 8));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.bottomMargin = theme.dp(this, 6);
+        titleInput.setLayoutParams(tlp);
+
+        final EditText bodyInput = new EditText(this);
+        bodyInput.setHint("Текст заметки...");
+        bodyInput.setTextColor(theme.fgColor);
+        bodyInput.setHintTextColor(theme.fgColor);
+        bodyInput.setGravity(Gravity.TOP | Gravity.LEFT);
+        bodyInput.setBackgroundDrawable(theme.card(this, false));
+        bodyInput.setPadding(theme.dp(this, 8), theme.dp(this, 8), theme.dp(this, 8), theme.dp(this, 8));
+        bodyInput.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        if (existingFile != null) {
+            titleInput.setText(existingFile.getName().replace(".txt", ""));
+            try {
+                BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(existingFile), "UTF-8"));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) {
+                    sb.append(line).append("\n");
+                }
+                br.close();
+                bodyInput.setText(sb.toString().trim());
+            } catch (Exception ignored) {
+            }
+        }
+
+        TextView saveBtn = theme.button(this, "СОХРАНИТЬ ЗАМЕТКУ", true);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = theme.dp(this, 8);
+        saveBtn.setLayoutParams(slp);
+        saveBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String rawTitle = titleInput.getText().toString().trim();
+                if (rawTitle.isEmpty()) {
+                    rawTitle = "Заметка_" + new SimpleDateFormat("ddMMyy_HHmm", Locale.getDefault()).format(new Date());
+                }
+                String safeName = rawTitle.replaceAll("[\\\\/:*?\"<>|]", "_") + ".txt";
+                try {
+                    if (existingFile != null && !existingFile.getName().equals(safeName)) {
+                        existingFile.delete();
+                    }
+                    File out = new File(notesDir, safeName);
+                    FileOutputStream fos = new FileOutputStream(out);
+                    fos.write(bodyInput.getText().toString().getBytes("UTF-8"));
+                    fos.close();
+                    Toast.makeText(MainActivity.this, "Сохранено!", Toast.LENGTH_SHORT).show();
+                    openNotesApp();
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "Ошибка сохранения: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+
+        layout.addView(titleInput);
+        layout.addView(bodyInput);
+        layout.addView(saveBtn);
+        openSubScreen(layout);
+    }
+
+    private void openCalculatorApp() {
+        LinearLayout layout = makeSubPageHeader("КАЛЬКУЛЯТОР");
+
+        final TextView display = new TextView(this);
+        display.setText("0");
+        display.setTextColor(theme.fgColor);
+        display.setBackgroundDrawable(theme.card(this, false));
+        display.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        display.setTypeface(Typeface.DEFAULT_BOLD);
+        display.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        display.setPadding(theme.dp(this, 12), theme.dp(this, 12), theme.dp(this, 12), theme.dp(this, 12));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.bottomMargin = theme.dp(this, 8);
+        display.setLayoutParams(dlp);
+        layout.addView(display);
+
+        final double[] firstVal = {0};
+        final String[] pendingOp = {""};
+        final boolean[] resetOnNext = {true};
+
+        String[][] grid = {{"7", "8", "9", "/"}, {"4", "5", "6", "*"}, {"1", "2", "3", "-"}, {"C", "0", "=", "+"}};
+        LinearLayout pad = new LinearLayout(this);
+        pad.setOrientation(LinearLayout.VERTICAL);
+        pad.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        for (String[] rowArr : grid) {
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+            rlp.bottomMargin = theme.dp(this, 4);
+            r.setLayoutParams(rlp);
+
+            for (final String key : rowArr) {
+                boolean accent = "+-*/=C".contains(key);
+                TextView btn = theme.button(this, key, accent);
+                btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+                LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                klp.leftMargin = theme.dp(this, 2);
+                klp.rightMargin = theme.dp(this, 2);
+                btn.setLayoutParams(klp);
+
+                btn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        String cur = display.getText().toString();
+                        if ("C".equals(key)) {
+                            display.setText("0");
+                            firstVal[0] = 0;
+                            pendingOp[0] = "";
+                            resetOnNext[0] = true;
+                        } else if ("0123456789".contains(key)) {
+                            if (resetOnNext[0] || "0".equals(cur)) {
+                                display.setText(key);
+                                resetOnNext[0] = false;
+                            } else {
+                                display.setText(cur + key);
+                            }
+                        } else if ("+-*/".contains(key)) {
+                            try { firstVal[0] = Double.parseDouble(cur); } catch (Exception ignored) { firstVal[0] = 0; }
+                            pendingOp[0] = key;
+                            resetOnNext[0] = true;
+                        } else if ("=".equals(key) && !pendingOp[0].isEmpty()) {
+                            try {
+                                double secondVal = Double.parseDouble(cur);
+                                double res = 0;
+                                if ("+".equals(pendingOp[0])) res = firstVal[0] + secondVal;
+                                else if ("-".equals(pendingOp[0])) res = firstVal[0] - secondVal;
+                                else if ("*".equals(pendingOp[0])) res = firstVal[0] * secondVal;
+                                else if ("/".equals(pendingOp[0])) {
+                                    if (secondVal == 0) {
+                                        display.setText("ОШИБКА");
+                                        pendingOp[0] = "";
+                                        resetOnNext[0] = true;
+                                        return;
+                                    }
+                                    res = firstVal[0] / secondVal;
+                                }
+                                display.setText((res == (long) res) ? String.valueOf((long) res) : String.valueOf(res));
+                            } catch (Exception ignored) {
+                                display.setText("0");
+                            }
+                            pendingOp[0] = "";
+                            resetOnNext[0] = true;
+                        }
+                    }
+                });
+                r.addView(btn);
+            }
+            pad.addView(r);
+        }
+        layout.addView(pad);
+        openSubScreen(layout);
+    }
+
+    private void openCalendarApp() {
+        LinearLayout layout = makeSubPageHeader("КАЛЕНДАРЬ");
+
+        Calendar cal = Calendar.getInstance();
+        int today = cal.get(Calendar.DAY_OF_MONTH);
+        String monthTitle = new SimpleDateFormat("LLLL yyyy", new Locale("ru")).format(cal.getTime()).toUpperCase();
+
+        TextView header = new TextView(this);
+        header.setText(monthTitle + " | СЕГОДНЯ: " + today);
+        header.setTextColor(theme.fgColor);
+        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        header.setTypeface(Typeface.DEFAULT_BOLD);
+        header.setGravity(Gravity.CENTER);
+        header.setPadding(0, 0, 0, theme.dp(this, 8));
+        layout.addView(header);
+
+        String[] weekDays = {"ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"};
+        LinearLayout weekRow = new LinearLayout(this);
+        weekRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (String wd : weekDays) {
+            TextView wv = new TextView(this);
+            wv.setText(wd);
+            wv.setTextColor(theme.fgColor);
+            wv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            wv.setTypeface(Typeface.DEFAULT_BOLD);
+            wv.setGravity(Gravity.CENTER);
+            wv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            weekRow.addView(wv);
+        }
+        layout.addView(weekRow);
+
+        cal.set(Calendar.DAY_OF_MONTH, 1);
+        int firstDow = cal.get(Calendar.DAY_OF_WEEK);
+        int offset = (firstDow == Calendar.SUNDAY) ? 6 : (firstDow - Calendar.MONDAY);
+        int maxDays = cal.getActualMaximum(Calendar.DAY_OF_MONTH);
+
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        int dayCounter = 1;
+        for (int r = 0; r < 6; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+            for (int c = 0; c < 7; c++) {
+                int cellIndex = r * 7 + c;
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                clp.setMargins(theme.dp(this, 1), theme.dp(this, 1), theme.dp(this, 1), theme.dp(this, 1));
+
+                if (cellIndex >= offset && dayCounter <= maxDays) {
+                    boolean isToday = (dayCounter == today);
+                    TextView dayBtn = theme.button(this, String.valueOf(dayCounter), isToday);
+                    dayBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    dayBtn.setPadding(0, 0, 0, 0);
+                    dayBtn.setLayoutParams(clp);
+                    row.addView(dayBtn);
+                    dayCounter++;
                 } else {
                     View empty = new View(this);
                     empty.setLayoutParams(clp);
                     row.addView(empty);
                 }
             }
-            pagesContainer.addView(row);
+            grid.addView(row);
         }
-
-        StringBuilder dots = new StringBuilder();
-        for (int i = 0; i < totalPages; i++) {
-            dots.append(i == currentPage ? " ● " : " ○ ");
-        }
-        pageIndicator.setText("СТР. " + (currentPage + 1) + "/" + totalPages + "   " + dots.toString().trim());
+        layout.addView(grid);
+        openSubScreen(layout);
     }
 
-    private void showAddTileDialog() {
-        final String[] presets = new String[]{
-                "ДИКТОФОН (Запись звука)",
-                "ТЕЛЕФОН (Набор номера)",
-                "СООБЩЕНИЯ (SMS)",
-                "КАМЕРА NANO",
-                "ГАЛЕРЕЯ NANO",
-                "ФАЙЛЫ (/sdcard)",
-                "ЗАМЕТКИ (.txt)",
-                "КАЛЬКУЛЯТОР",
-                "КАЛЕНДАРЬ",
-                "МЕДИАПЛЕЕР",
-                "НАСТРОЙКИ NANO",
-                "BOOT ANDROID (Обычный лаунчер)"
-        };
-        new AlertDialog.Builder(this)
-                .setTitle("Добавить плитку")
-                .setItems(presets, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        if (which == 0) tiles.add(new TileItem("ДИКТОФОН", "BUILTIN", "RECORDER"));
-                        else if (which == 1) tiles.add(new TileItem("ТЕЛЕФОН", "BUILTIN", "PHONE"));
-                        else if (which == 2) tiles.add(new TileItem("СООБЩЕНИЯ", "BUILTIN", "SMS"));
-                        else if (which == 3) tiles.add(new TileItem("КАМЕРА", "BUILTIN", "CAMERA"));
-                        else if (which == 4) tiles.add(new TileItem("ГАЛЕРЕЯ", "BUILTIN", "GALLERY"));
-                        else if (which == 5) tiles.add(new TileItem("ФАЙЛЫ", "BUILTIN", "FILES"));
-                        else if (which == 6) tiles.add(new TileItem("ЗАМЕТКИ", "BUILTIN", "NOTES"));
-                        else if (which == 7) tiles.add(new TileItem("КАЛЬКУЛЯТОР", "BUILTIN", "CALC"));
-                        else if (which == 8) tiles.add(new TileItem("КАЛЕНДАРЬ", "BUILTIN", "CALENDAR"));
-                        else if (which == 9) tiles.add(new TileItem("ПЛЕЕР", "BUILTIN", "MUSIC"));
-                        else if (which == 10) tiles.add(new TileItem("НАСТРОЙКИ", "BUILTIN", "SETTINGS"));
-                        else if (which == 11) tiles.add(new TileItem("BOOT ANDROID", "BUILTIN", "BOOT_ANDROID"));
-                        saveTiles();
-                        buildPages();
+    private void launchOddMarket() {
+        try {
+            PackageManager pm = getPackageManager();
+            List<ResolveInfo> all = pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0);
+            for (ResolveInfo ri : all) {
+                String pkg = ri.activityInfo.packageName.toLowerCase();
+                String lbl = ri.loadLabel(pm).toString().toLowerCase();
+                if (pkg.contains("oddmarket") || lbl.contains("oddmarket")) {
+                    Intent i = pm.getLaunchIntentForPackage(ri.activityInfo.packageName);
+                    if (i != null) {
+                        startActivity(i);
+                        return;
                     }
-                }).show();
-    }
-
-    private void launchTile(TileItem item) {
-        if ("BUILTIN".equals(item.actionType)) {
-            String p = item.payload;
-            Runnable backToHome = new Runnable() {
-                @Override
-                public void run() {
-                    closeOverlay();
                 }
-            };
-
-            if ("PHONE".equals(p)) openScreen(buildPhoneView(backToHome));
-            else if ("SMS".equals(p)) openScreen(builtInApps.buildSmsView(backToHome));
-            else if ("CAMERA".equals(p)) openScreen(builtInApps.buildCameraView(backToHome));
-            else if ("GALLERY".equals(p)) openScreen(builtInApps.buildGalleryView(backToHome));
-            else if ("RECORDER".equals(p)) openScreen(builtInApps.buildRecorderView(backToHome));
-            else if ("FILES".equals(p)) openScreen(buildFilesView(Environment.getExternalStorageDirectory(), backToHome));
-            else if ("NOTES".equals(p)) openScreen(buildNotesView(backToHome));
-            else if ("CALC".equals(p)) openScreen(buildCalcView(backToHome));
-            else if ("CALENDAR".equals(p)) openScreen(buildCalendarView(backToHome));
-            else if ("MUSIC".equals(p)) openScreen(buildMusicView(backToHome));
-            else if ("SETTINGS".equals(p)) openScreen(buildSettingsView(backToHome));
-            else if ("BOOT_ANDROID".equals(p)) bootStockAndroid();
+            }
+        } catch (Exception ignored) {
         }
+        Toast.makeText(this, "OddMarket пока не установлен в системе", Toast.LENGTH_SHORT).show();
     }
 
-    private void openScreen(View v) {
-        appOverlay.removeAllViews();
-        appOverlay.addView(v);
-        appOverlay.setVisibility(View.VISIBLE);
+    private void openUserAppsDrawer() {
+        LinearLayout layout = makeSubPageHeader("МОИ ПРИЛОЖЕНИЯ");
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        List<ResolveInfo> userApps = NanoBootLauncher.getUserAppsOnly(this);
+        PackageManager pm = getPackageManager();
+
+        if (userApps.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("Нет установленных пользовательских приложений.\n\nСистемный софт перенесён в режим\n«BOOT ANDROID» (в Настройках).");
+            empty.setTextColor(theme.fgColor);
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(theme.dp(this, 10), theme.dp(this, 30), theme.dp(this, 10), theme.dp(this, 20));
+            list.addView(empty);
+        } else {
+            for (final ResolveInfo ri : userApps) {
+                final String pkg = ri.activityInfo.packageName;
+                final String label = ri.loadLabel(pm).toString();
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.bottomMargin = theme.dp(this, 6);
+                row.setLayoutParams(rlp);
+
+                TextView openBtn = theme.button(this, label.toUpperCase(), false);
+                openBtn.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+                openBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                openBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+                        if (i != null) startActivity(i);
+                    }
+                });
+
+                TextView delBtn = theme.button(this, "УДАЛ.", true);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                dlp.leftMargin = theme.dp(this, 6);
+                delBtn.setLayoutParams(dlp);
+                delBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        Intent uninst = new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg));
+                        startActivity(uninst);
+                        closeSubScreen();
+                    }
+                });
+
+                row.addView(openBtn);
+                row.addView(delBtn);
+                list.addView(row);
+            }
+        }
+
+        scroll.addView(list);
+        layout.addView(scroll);
+        openSubScreen(layout);
     }
 
-    private void closeOverlay() {
-        builtInApps.cleanup();
-        appOverlay.setVisibility(View.GONE);
-        appOverlay.removeAllViews();
-        applyThemeColors();
-        buildPages();
-    }
+    private void openNanoSettings() {
+        LinearLayout layout = makeSubPageHeader("НАСТРОЙКИ NANO");
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
 
-    private void showLockScreen() {
-        isLockVisible = true;
-        lockOverlay.removeAllViews();
-        lockOverlay.addView(lockScreen.buildLockView(new Runnable() {
+        final Runnable onBackToSettings = new Runnable() {
             @Override
             public void run() {
-                isLockVisible = false;
-                lockOverlay.setVisibility(View.GONE);
-                lockOverlay.removeAllViews();
+                closeSubScreen();
+                openNanoSettings();
             }
-        }));
-        lockOverlay.setVisibility(View.VISIBLE);
+        };
+
+        addSettingsButton(list, "БЛОКИРОВКА ЭКРАНА (ПАРОЛЬ / PIN / КЛЮЧ)", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeSubScreen();
+                openSubScreen(lockScreen.buildSettingsView(onBackToSettings, new Runnable() {
+                    @Override
+                    public void run() {
+                        closeSubScreen();
+                        showLockScreen();
+                    }
+                }));
+            }
+        });
+
+        addSettingsButton(list, "ТЕМЫ И ЦВЕТА ОФОРМЛЕНИЯ (HEX)", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                theme.showThemeDialog(MainActivity.this, new Runnable() {
+                    @Override
+                    public void run() {
+                        applyThemeColors();
+                        closeSubScreen();
+                        openNanoSettings();
+                    }
+                });
+            }
+        });
+
+        addSettingsButton(list, "WI-FI МЕНЕДЖЕР (СЕТИ)", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeSubScreen();
+                openSubScreen(builtInApps.buildWifiManagerView(onBackToSettings));
+            }
+        });
+
+        addSettingsButton(list, "BLUETOOTH МЕНЕДЖЕР (УСТРОЙСТВА)", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeSubScreen();
+                openSubScreen(builtInApps.buildBluetoothManagerView(onBackToSettings));
+            }
+        });
+
+        addSettingsButton(list, "BOOT ANDROID (КЛАССИЧЕСКИЙ AOSP РЕЖИМ)", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeSubScreen();
+                openSubScreen(NanoBootLauncher.buildClassicLauncherView(
+                        MainActivity.this,
+                        theme,
+                        onBackToSettings
+                ));
+            }
+        });
+
+        addSettingsButton(list, "СИСТЕМНЫЕ НАСТРОЙКИ ANDROID", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_SETTINGS));
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "Не удалось открыть", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+
+        addSettingsButton(list, "СБРОС НАСТРОЕК PAPIHAOS NANO", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeSubScreen();
+                openSubScreen(builtInApps.buildResetView(onBackToSettings, new Runnable() {
+                    @Override
+                    public void run() {
+                        prefs.edit().clear().commit();
+                        theme = new NanoTheme(MainActivity.this);
+                        lockScreen = new NanoLockScreen(MainActivity.this, theme);
+                        builtInApps = new NanoBuiltInApps(MainActivity.this, theme);
+                        loadTiles();
+                        applyThemeColors();
+                        closeSubScreen();
+                    }
+                }));
+            }
+        });
+
+        scroll.addView(list);
+        layout.addView(scroll);
+        openSubScreen(layout);
     }
 
-    private void bootStockAndroid() {
-        try {
-            Intent i = new Intent(Intent.ACTION_MAIN);
-            i.addCategory(Intent.CATEGORY_HOME);
-            i.setPackage("com.android.launcher");
-            startActivity(i);
-        } catch (Exception e) {
-            Toast.makeText(this, "Стандартный лаунчер не найден", Toast.LENGTH_SHORT).show();
+    private void addSettingsButton(LinearLayout list, String title, View.OnClickListener l) {
+        TextView btn = theme.button(this, title, false);
+        btn.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = theme.dp(this, 8);
+        btn.setLayoutParams(lp);
+        btn.setOnClickListener(l);
+        list.addView(btn);
+    }
+
+    private void openFileSmart(final File f, final File parentDir) {
+        String name = f.getName().toLowerCase();
+        if (name.endsWith(".apk")) {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(Uri.fromFile(f), "application/vnd.android.package-archive");
+            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } else if (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png")) {
+            closeSubScreen();
+            LinearLayout view = makeSubPageHeader(f.getName());
+            ImageView iv = new ImageView(this);
+            iv.setImageURI(Uri.fromFile(f));
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            iv.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            view.addView(iv);
+            openSubScreen(view);
+        } else if (name.endsWith(".mp3") || name.endsWith(".wav") || name.endsWith(".3gp") || name.endsWith(".ogg")) {
+            stopAudio();
+            try {
+                activePlayer = new MediaPlayer();
+                activePlayer.setDataSource(f.getAbsolutePath());
+                activePlayer.prepare();
+                activePlayer.start();
+                Toast.makeText(this, "Играет: " + f.getName(), Toast.LENGTH_SHORT).show();
+            } catch (Exception e) {
+                Toast.makeText(this, "Ошибка воспроизведения", Toast.LENGTH_SHORT).show();
+            }
+        } else if (name.endsWith(".txt") || name.endsWith(".log") || name.endsWith(".json") || name.endsWith(".sh") || name.endsWith(".xml")) {
+            try {
+                BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line).append("\n");
+                br.close();
+
+                closeSubScreen();
+                LinearLayout viewer = makeSubPageHeader(f.getName());
+                ScrollView sv = new ScrollView(this);
+                TextView tv = new TextView(this);
+                tv.setText(sb.toString());
+                tv.setTextColor(theme.fgColor);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                sv.addView(tv);
+                viewer.addView(sv);
+                openSubScreen(viewer);
+            } catch (Exception e) {
+                Toast.makeText(this, "Не удалось прочитать файл", Toast.LENGTH_SHORT).show();
+            }
+        } else {
+            Toast.makeText(this, f.getName() + " (" + (f.length() / 1024) + " КБ)", Toast.LENGTH_SHORT).show();
         }
     }
 
-    // ШТОРКА БЫСТРЫХ НАСТРОЕК
     private void openShade() {
-        updateTrayStatus();
-        shadeOverlay.removeAllViews();
-
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackgroundColor(theme.bgColor);
-        panel.setPadding(theme.dp(this, 12), theme.dp(this, 10), theme.dp(this, 12), theme.dp(this, 10));
+        if (shadeView != null) return;
+        LinearLayout overlay = new LinearLayout(this);
+        overlay.setOrientation(LinearLayout.VERTICAL);
+        overlay.setBackgroundColor(theme.bgColor);
+        overlay.setPadding(theme.dp(this, 12), theme.dp(this, 10), theme.dp(this, 12), theme.dp(this, 10));
 
         TextView head = new TextView(this);
         head.setText("БЫСТРАЯ ПАНЕЛЬ PAPIHAOS NANO");
@@ -537,119 +1447,113 @@ public class MainActivity extends Activity {
         head.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         head.setTypeface(Typeface.DEFAULT_BOLD);
         head.setGravity(Gravity.CENTER);
-        head.setPadding(0, 0, 0, theme.dp(this, 8));
-        panel.addView(head);
+        head.setPadding(0, 0, 0, theme.dp(this, 10));
+        overlay.addView(head);
 
-        final WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        final BluetoothAdapter bt = BluetoothAdapter.getDefaultAdapter();
-
-        LinearLayout row1 = new LinearLayout(this);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams r1lp = new LinearLayout.LayoutParams(
+        LinearLayout toggles = new LinearLayout(this);
+        toggles.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        r1lp.bottomMargin = theme.dp(this, 6);
-        row1.setLayoutParams(r1lp);
+        tlp.bottomMargin = theme.dp(this, 12);
+        toggles.setLayoutParams(tlp);
 
-        final TextView wifiBtn = theme.button(this, "WI-FI: " + (wifi != null && wifi.isWifiEnabled() ? "ВКЛ" : "ВЫКЛ"),
-                wifi != null && wifi.isWifiEnabled());
-        LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        b1.rightMargin = theme.dp(this, 4);
-        wifiBtn.setLayoutParams(b1);
+        final WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        final TextView wifiBtn = theme.button(this, (wm != null && wm.isWifiEnabled()) ? "WI-FI: ВКЛ" : "WI-FI: ВЫКЛ", wm != null && wm.isWifiEnabled());
+        wifiBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         wifiBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (wifi != null) {
-                    boolean next = !wifi.isWifiEnabled();
-                    wifi.setWifiEnabled(next);
-                    wifiBtn.setText("WI-FI: " + (next ? "ВКЛ" : "ВЫКЛ"));
+                if (wm != null) {
+                    boolean next = !wm.isWifiEnabled();
+                    wm.setWifiEnabled(next);
+                    wifiBtn.setText(next ? "WI-FI: ВКЛ" : "WI-FI: ВЫКЛ");
                     wifiBtn.setBackgroundDrawable(theme.card(MainActivity.this, next));
                     wifiBtn.setTextColor(next ? theme.bgColor : theme.fgColor);
                 }
             }
         });
 
-        final TextView btBtn = theme.button(this, "BT: " + (bt != null && bt.isEnabled() ? "ВКЛ" : "ВЫКЛ"),
-                bt != null && bt.isEnabled());
-        LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        b2.leftMargin = theme.dp(this, 4);
-        btBtn.setLayoutParams(b2);
-        btBtn.setOnClickListener(new View.OnClickListener() {
+        final TextView torchBtn = theme.button(this, torchOn ? "ФОНАРЬ: ВКЛ" : "ФОНАРЬ: ВЫКЛ", torchOn);
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        flp.leftMargin = theme.dp(this, 6);
+        torchBtn.setLayoutParams(flp);
+        torchBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (bt != null) {
-                    boolean next = !bt.isEnabled();
-                    if (next) bt.enable();
-                    else bt.disable();
-                    btBtn.setText("BT: " + (next ? "ВКЛ" : "ВЫКЛ"));
-                    btBtn.setBackgroundDrawable(theme.card(MainActivity.this, next));
-                    btBtn.setTextColor(next ? theme.bgColor : theme.fgColor);
-                }
+                toggleTorch();
+                torchBtn.setText(torchOn ? "ФОНАРЬ: ВКЛ" : "ФОНАРЬ: ВЫКЛ");
+                torchBtn.setBackgroundDrawable(theme.card(MainActivity.this, torchOn));
+                torchBtn.setTextColor(torchOn ? theme.bgColor : theme.fgColor);
             }
         });
 
-        row1.addView(wifiBtn);
-        row1.addView(btBtn);
-        panel.addView(row1);
+        toggles.addView(wifiBtn);
+        toggles.addView(torchBtn);
+        overlay.addView(toggles);
 
-        TextView brightLbl = new TextView(this);
-        brightLbl.setText("ЯРКОСТЬ ЭКРАНА:");
-        brightLbl.setTextColor(theme.fgColor);
-        brightLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        brightLbl.setTypeface(Typeface.DEFAULT_BOLD);
-        panel.addView(brightLbl);
+        TextView brightLabel = new TextView(this);
+        brightLabel.setText("ЯРКОСТЬ ЭКРАНА");
+        brightLabel.setTextColor(theme.fgColor);
+        brightLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        brightLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        overlay.addView(brightLabel);
 
-        SeekBar brightBar = new SeekBar(this);
-        brightBar.setMax(255);
+        SeekBar brightSeek = new SeekBar(this);
+        brightSeek.setMax(255);
+        int curB = 150;
         try {
-            brightBar.setProgress(Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS));
-        } catch (Exception e) {
-            brightBar.setProgress(150);
+            curB = Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS);
+        } catch (Exception ignored) {
         }
-        brightBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        brightSeek.setProgress(curB);
+        brightSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                int val = Math.max(15, progress);
-                WindowManager.LayoutParams lp = getWindow().getAttributes();
-                lp.screenBrightness = val / 255f;
-                getWindow().setAttributes(lp);
-                try {
-                    Settings.System.putInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, val);
-                } catch (Exception ignored) {}
+                if (fromUser) {
+                    int val = Math.max(15, progress);
+                    try {
+                        Settings.System.putInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, val);
+                    } catch (Exception ignored) {
+                    }
+                    WindowManager.LayoutParams lp = getWindow().getAttributes();
+                    lp.screenBrightness = val / 255f;
+                    getWindow().setAttributes(lp);
+                }
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override public void onStopTrackingTouch(SeekBar seekBar) {}
         });
-        panel.addView(brightBar);
+        overlay.addView(brightSeek);
 
-        TextView volLbl = new TextView(this);
-        volLbl.setText("ГРОМКОСТЬ ЗВУКА:");
-        volLbl.setTextColor(theme.fgColor);
-        volLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        volLbl.setTypeface(Typeface.DEFAULT_BOLD);
-        panel.addView(volLbl);
+        TextView volLabel = new TextView(this);
+        volLabel.setText("ГРОМКОСТЬ ЗВУКА");
+        volLabel.setTextColor(theme.fgColor);
+        volLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        volLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        volLabel.setPadding(0, theme.dp(this, 8), 0, 0);
+        overlay.addView(volLabel);
 
         final AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        SeekBar volBar = new SeekBar(this);
+        SeekBar volSeek = new SeekBar(this);
         if (am != null) {
-            volBar.setMax(am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
-            volBar.setProgress(am.getStreamVolume(AudioManager.STREAM_MUSIC));
+            volSeek.setMax(am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+            volSeek.setProgress(am.getStreamVolume(AudioManager.STREAM_MUSIC));
         }
-        volBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        volSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (am != null) {
+                if (fromUser && am != null) {
                     am.setStreamVolume(AudioManager.STREAM_MUSIC, progress, 0);
-                    am.setStreamVolume(AudioManager.STREAM_RING, progress, 0);
                 }
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override public void onStopTrackingTouch(SeekBar seekBar) {}
         });
-        panel.addView(volBar);
+        overlay.addView(volSeek);
 
         View spacer = new View(this);
         spacer.setLayoutParams(new LinearLayout.LayoutParams(1, 0, 1f));
-        panel.addView(spacer);
+        overlay.addView(spacer);
 
         TextView lockNowBtn = theme.button(this, "ЗАБЛОКИРОВАТЬ ЭКРАН", false);
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
@@ -659,132 +1563,52 @@ public class MainActivity extends Activity {
         lockNowBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                shadeOverlay.setVisibility(View.GONE);
+                closeShade();
                 showLockScreen();
             }
         });
-        panel.addView(lockNowBtn);
+        overlay.addView(lockNowBtn);
 
-        TextView closeBtn = theme.button(this, "▲  ЗАКРЫТЬ ШТОРКУ", true);
+        TextView closeBtn = theme.button(this, "ЗАКРЫТЬ ШТОРКУ", true);
         closeBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                shadeOverlay.setVisibility(View.GONE);
+                closeShade();
             }
         });
-        panel.addView(closeBtn);
+        overlay.addView(closeBtn);
 
-        shadeOverlay.addView(panel);
-        shadeOverlay.setVisibility(View.VISIBLE);
+        shadeView = overlay;
+        rootContainer.addView(shadeView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
-    // ТЕЛЕФОН
-    private View buildPhoneView(final Runnable onBack) {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setBackgroundColor(theme.bgColor);
-        layout.setPadding(theme.dp(this, 10), theme.dp(this, 8), theme.dp(this, 10), theme.dp(this, 8));
-
-        TextView back = theme.button(this, "< НАЗАД", false);
-        back.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                onBack.run();
-            }
-        });
-        layout.addView(back);
-
-        final StringBuilder num = new StringBuilder();
-        final TextView screen = new TextView(this);
-        screen.setText("НАБЕРИТЕ НОМЕР");
-        screen.setTextColor(theme.fgColor);
-        screen.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        screen.setTypeface(Typeface.DEFAULT_BOLD);
-        screen.setGravity(Gravity.CENTER);
-        screen.setPadding(theme.dp(this, 8), theme.dp(this, 10), theme.dp(this, 8), theme.dp(this, 10));
-        screen.setBackgroundDrawable(theme.card(this, false));
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = theme.dp(this, 8);
-        slp.bottomMargin = theme.dp(this, 8);
-        screen.setLayoutParams(slp);
-        layout.addView(screen);
-
-        String[][] rows = {
-                {"1", "2", "3"},
-                {"4", "5", "6"},
-                {"7", "8", "9"},
-                {"*", "0", "#"}
-        };
-        for (String[] r : rows) {
-            LinearLayout line = new LinearLayout(this);
-            line.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-            llp.bottomMargin = theme.dp(this, 4);
-            line.setLayoutParams(llp);
-
-            for (final String d : r) {
-                TextView btn = theme.button(this, d, false);
-                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-                blp.leftMargin = theme.dp(this, 2);
-                blp.rightMargin = theme.dp(this, 2);
-                btn.setLayoutParams(blp);
-                btn.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        num.append(d);
-                        screen.setText(num.toString());
-                    }
-                });
-                line.addView(btn);
-            }
-            layout.addView(line);
+    private void closeShade() {
+        if (shadeView != null) {
+            rootContainer.removeView(shadeView);
+            shadeView = null;
         }
-
-        LinearLayout bottomRow = new LinearLayout(this);
-        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
-        bottomRow.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        TextView callBtn = theme.button(this, "ПОЗВОНИТЬ", true);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f);
-        clp.rightMargin = theme.dp(this, 4);
-        callBtn.setLayoutParams(clp);
-        callBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                String target = num.toString().trim();
-                if (target.isEmpty()) return;
-                try {
-                    Intent call = new Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(target)));
-                    startActivity(call);
-                } catch (Exception e) {
-                    startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(target))));
-                }
-            }
-        });
-
-        TextView delBtn = theme.button(this, "<<", false);
-        delBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        delBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (num.length() > 0) {
-                    num.deleteCharAt(num.length() - 1);
-                    screen.setText(num.length() == 0 ? "НАБЕРИТЕ НОМЕР" : num.toString());
-                }
-            }
-        });
-
-        bottomRow.addView(callBtn);
-        bottomRow.addView(delBtn);
-        layout.addView(bottomRow);
-        return layout;
     }
 
-    // ФАЙЛОВЫЙ МЕНЕДЖЕР
-    private View buildFilesView(final File dir, final Runnable onBack) {
+    private void openSubScreen(View view) {
+        closeSubScreen();
+        activeSubScreen = view;
+        rootContainer.addView(activeSubScreen, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void closeSubScreen() {
+        if (builtInApps != null) {
+            builtInApps.cleanup();
+        }
+        stopAudio();
+        if (activeSubScreen != null) {
+            rootContainer.removeView(activeSubScreen);
+            activeSubScreen = null;
+        }
+    }
+
+    private LinearLayout makeSubPageHeader(String titleText) {
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setBackgroundColor(theme.bgColor);
@@ -793,591 +1617,168 @@ public class MainActivity extends Activity {
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-
-        TextView back = theme.button(this, "< НАЗАД", false);
-        back.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                File parent = dir.getParentFile();
-                if (parent != null && !dir.equals(Environment.getExternalStorageDirectory())) {
-                    openScreen(buildFilesView(parent, onBack));
-                } else {
-                    onBack.run();
-                }
-            }
-        });
-
-        TextView path = new TextView(this);
-        path.setText(" " + dir.getName());
-        path.setTextColor(theme.fgColor);
-        path.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        path.setTypeface(Typeface.DEFAULT_BOLD);
-
-        top.addView(back);
-        top.addView(path);
-        layout.addView(top);
-
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(0, theme.dp(this, 8), 0, 0);
-
-        File[] files = dir.listFiles();
-        if (files == null || files.length == 0) {
-            TextView empty = new TextView(this);
-            empty.setText("Папка пуста");
-            empty.setTextColor(theme.fgColor);
-            list.addView(empty);
-        } else {
-            for (final File f : files) {
-                String prefix = f.isDirectory() ? "[ПАПКА] " : "📄 ";
-                TextView row = theme.button(this, prefix + f.getName(), false);
-                row.setGravity(Gravity.LEFT);
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                lp.bottomMargin = theme.dp(this, 5);
-                row.setLayoutParams(lp);
-                row.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        if (f.isDirectory()) {
-                            openScreen(buildFilesView(f, onBack));
-                        } else {
-                            openFileAction(f, onBack);
-                        }
-                    }
-                });
-                list.addView(row);
-            }
-        }
-
-        scroll.addView(list);
-        layout.addView(scroll);
-        return layout;
-    }
-
-    private void openFileAction(File f, Runnable onBack) {
-        String name = f.getName().toLowerCase();
-        try {
-            if (name.endsWith(".apk")) {
-                Intent i = new Intent(Intent.ACTION_VIEW);
-                i.setDataAndType(Uri.fromFile(f), "application/vnd.android.package-archive");
-                startActivity(i);
-            } else if (name.endsWith(".txt") || name.endsWith(".log") || name.endsWith(".json") || name.endsWith(".sh") || name.endsWith(".ini")) {
-                String content = readTextFile(f);
-                new AlertDialog.Builder(this)
-                        .setTitle(f.getName())
-                        .setMessage(content)
-                        .setPositiveButton("Закрыть", null)
-                        .show();
-            } else if (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png")) {
-                openScreen(builtInApps.buildGalleryView(onBack));
-            } else if (name.endsWith(".mp3") || name.endsWith(".wav") || name.endsWith(".ogg") || name.endsWith(".3gp")) {
-                playAudioFile(f);
-            } else {
-                Toast.makeText(this, "Файл: " + f.getName() + " (" + (f.length() / 1024) + " КБ)", Toast.LENGTH_SHORT).show();
-            }
-        } catch (Exception e) {
-            Toast.makeText(this, "Не удалось открыть: " + e.getMessage(), Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private String readTextFile(File f) throws Exception {
-        BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
-        StringBuilder sb = new StringBuilder();
-        String line;
-        while ((line = br.readLine()) != null && sb.length() < 4000) {
-            sb.append(line).append("\n");
-        }
-        br.close();
-        return sb.toString();
-    }
-
-    // ЗАМЕТКИ (С ЭКСПОРТОМ И ИМПОРТОМ .TXT)
-    private View buildNotesView(final Runnable onBack) {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setBackgroundColor(theme.bgColor);
-        layout.setPadding(theme.dp(this, 10), theme.dp(this, 8), theme.dp(this, 10), theme.dp(this, 8));
-
-        LinearLayout top = new LinearLayout(this);
-        top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(0, 0, 0, theme.dp(this, 8));
 
         TextView back = theme.button(this, "< НАЗАД", false);
         back.setPadding(theme.dp(this, 8), theme.dp(this, 6), theme.dp(this, 8), theme.dp(this, 6));
         back.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                onBack.run();
+                closeSubScreen();
             }
         });
 
-        final EditText editor = new EditText(this);
-        editor.setText(prefs.getString("saved_note", ""));
-        editor.setHint("Введите текст заметки...");
-        editor.setTextColor(theme.fgColor);
-        editor.setBackgroundDrawable(theme.card(this, false));
-        editor.setGravity(Gravity.TOP | Gravity.LEFT);
-        editor.setPadding(theme.dp(this, 8), theme.dp(this, 8), theme.dp(this, 8), theme.dp(this, 8));
-
-        TextView exportBtn = theme.button(this, "В .TXT", false);
-        exportBtn.setPadding(theme.dp(this, 8), theme.dp(this, 6), theme.dp(this, 8), theme.dp(this, 6));
-        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+        TextView title = new TextView(this);
+        title.setText(titleText);
+        title.setTextColor(theme.fgColor);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        elp.leftMargin = theme.dp(this, 6);
-        exportBtn.setLayoutParams(elp);
-        exportBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                exportNoteToTxt(editor.getText().toString());
-            }
-        });
-
-        TextView importBtn = theme.button(this, "ОТКР. TXT", false);
-        importBtn.setPadding(theme.dp(this, 8), theme.dp(this, 6), theme.dp(this, 8), theme.dp(this, 6));
-        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ilp.leftMargin = theme.dp(this, 6);
-        importBtn.setLayoutParams(ilp);
-        importBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                importTxtToNote(editor);
-            }
-        });
+        tlp.leftMargin = theme.dp(this, 10);
+        title.setLayoutParams(tlp);
 
         top.addView(back);
-        top.addView(exportBtn);
-        top.addView(importBtn);
+        top.addView(title);
         layout.addView(top);
-
-        LinearLayout.LayoutParams edLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        edLp.topMargin = theme.dp(this, 8);
-        edLp.bottomMargin = theme.dp(this, 8);
-        editor.setLayoutParams(edLp);
-        layout.addView(editor);
-
-        TextView saveBtn = theme.button(this, "СОХРАНИТЬ ЗАМЕТКУ", true);
-        saveBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                prefs.edit().putString("saved_note", editor.getText().toString()).commit();
-                Toast.makeText(MainActivity.this, "Заметка сохранена!", Toast.LENGTH_SHORT).show();
-            }
-        });
-        layout.addView(saveBtn);
-
         return layout;
     }
 
-    private void exportNoteToTxt(final String text) {
-        final EditText nameInput = new EditText(this);
-        nameInput.setText("note_" + new SimpleDateFormat("ddMMyy_HHmm", Locale.getDefault()).format(new Date()) + ".txt");
-        new AlertDialog.Builder(this)
-                .setTitle("Сохранить в /sdcard/PapihaOS/Notes/")
-                .setView(nameInput)
-                .setPositiveButton("Сохранить", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        try {
-                            File dir = new File(Environment.getExternalStorageDirectory(), "PapihaOS/Notes");
-                            if (!dir.exists()) dir.mkdirs();
-                            String fn = nameInput.getText().toString().trim();
-                            if (!fn.endsWith(".txt")) fn += ".txt";
-                            File out = new File(dir, fn);
-                            FileOutputStream fos = new FileOutputStream(out);
-                            fos.write(text.getBytes("UTF-8"));
-                            fos.close();
-                            Toast.makeText(MainActivity.this, "Сохранено: " + out.getName(), Toast.LENGTH_SHORT).show();
-                        } catch (Exception e) {
-                            Toast.makeText(MainActivity.this, "Ошибка: " + e.getMessage(), Toast.LENGTH_SHORT).show();
-                        }
-                    }
-                })
-                .setNegativeButton("Отмена", null)
-                .show();
+    private void loadTiles() {
+        tiles.clear();
+        String raw = prefs.getString(KEY_TILES, DEFAULT_TILES);
+        for (String line : raw.split("\n")) {
+            if (TextUtils.isEmpty(line.trim())) continue;
+            String[] parts = line.split("\\|", -1);
+            if (parts.length >= 2) {
+                tiles.add(new TileItem(parts[0], parts[1]));
+            }
+        }
     }
 
-    private void importTxtToNote(final EditText editor) {
-        final List<File> txtFiles = new ArrayList<File>();
-        collectTxtFiles(new File(Environment.getExternalStorageDirectory(), "PapihaOS/Notes"), txtFiles);
-        collectTxtFiles(Environment.getExternalStorageDirectory(), txtFiles);
-
-        if (txtFiles.isEmpty()) {
-            Toast.makeText(this, "Текстовые файлы (.txt) не найдены", Toast.LENGTH_SHORT).show();
-            return;
+    private void saveTiles() {
+        StringBuilder sb = new StringBuilder();
+        for (TileItem t : tiles) {
+            sb.append(t.id).append("|").append(t.label).append("\n");
         }
-        String[] names = new String[txtFiles.size()];
-        for (int i = 0; i < txtFiles.size(); i++) names[i] = txtFiles.get(i).getName();
+        prefs.edit().putString(KEY_TILES, sb.toString()).commit();
+    }
 
+    private void showTileEditDialog(final int idx) {
+        final TileItem item = tiles.get(idx);
+        String[] opts = new String[]{"Переименовать", "Передвинуть влево / вверх", "Передвинуть вправо / вниз", "Удалить плитку"};
         new AlertDialog.Builder(this)
-                .setTitle("Выберите .txt файл")
-                .setItems(names, new DialogInterface.OnClickListener() {
+                .setTitle(item.label)
+                .setItems(opts, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        try {
-                            editor.setText(readTextFile(txtFiles.get(which)));
-                            Toast.makeText(MainActivity.this, "Файл загружен!", Toast.LENGTH_SHORT).show();
-                        } catch (Exception e) {
-                            Toast.makeText(MainActivity.this, "Ошибка чтения", Toast.LENGTH_SHORT).show();
+                        if (which == 0) {
+                            final EditText input = new EditText(MainActivity.this);
+                            input.setText(item.label);
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("Новое название")
+                                    .setView(input)
+                                    .setPositiveButton("ОК", new DialogInterface.OnClickListener() {
+                                        @Override
+                                        public void onClick(DialogInterface d, int w) {
+                                            String txt = input.getText().toString().trim().toUpperCase();
+                                            if (!txt.isEmpty()) {
+                                                item.label = txt;
+                                                saveTiles();
+                                                renderCurrentPage();
+                                            }
+                                        }
+                                    }).show();
+                        } else if (which == 1 && idx > 0) {
+                            Collections.swap(tiles, idx, idx - 1);
+                            saveTiles();
+                            renderCurrentPage();
+                        } else if (which == 2 && idx < tiles.size() - 1) {
+                            Collections.swap(tiles, idx, idx + 1);
+                            saveTiles();
+                            renderCurrentPage();
+                        } else if (which == 3) {
+                            tiles.remove(idx);
+                            saveTiles();
+                            renderCurrentPage();
                         }
                     }
                 }).show();
     }
 
-    private void collectTxtFiles(File dir, List<File> out) {
-        if (dir == null || !dir.exists() || out.size() >= 25) return;
-        File[] list = dir.listFiles();
-        if (list == null) return;
-        for (File f : list) {
-            if (f.isFile() && f.getName().toLowerCase().endsWith(".txt")) out.add(f);
+    private void showAddTileDialog() {
+        final List<ResolveInfo> userApps = NanoBootLauncher.getUserAppsOnly(this);
+        final PackageManager pm = getPackageManager();
+        final List<String> names = new ArrayList<String>();
+        final List<String> ids = new ArrayList<String>();
+
+        names.add("[ВСТРОЕННОЕ] ODDMARKET");
+        ids.add("sys_market");
+        names.add("[ВСТРОЕННОЕ] ДИКТОФОН");
+        ids.add("sys_recorder");
+        names.add("[ВСТРОЕННОЕ] КАЛЬКУЛЯТОР");
+        ids.add("sys_calc");
+        names.add("[ВСТРОЕННОЕ] КАЛЕНДАРЬ");
+        ids.add("sys_cal");
+        names.add("[ВСТРОЕННОЕ] ЗАМЕТКИ");
+        ids.add("sys_notes");
+
+        for (ResolveInfo ri : userApps) {
+            names.add(ri.loadLabel(pm).toString().toUpperCase());
+            ids.add(ri.activityInfo.packageName);
         }
-    }
 
-    // КАЛЬКУЛЯТОР
-    private View buildCalcView(final Runnable onBack) {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setBackgroundColor(theme.bgColor);
-        layout.setPadding(theme.dp(this, 10), theme.dp(this, 8), theme.dp(this, 10), theme.dp(this, 8));
-
-        TextView back = theme.button(this, "< НАЗАД", false);
-        back.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                onBack.run();
-            }
-        });
-        layout.addView(back);
-
-        final TextView display = new TextView(this);
-        display.setText("0");
-        display.setTextColor(theme.fgColor);
-        display.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-        display.setTypeface(Typeface.DEFAULT_BOLD);
-        display.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        display.setPadding(theme.dp(this, 10), theme.dp(this, 10), theme.dp(this, 10), theme.dp(this, 10));
-        display.setBackgroundDrawable(theme.card(this, false));
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dlp.topMargin = theme.dp(this, 8);
-        dlp.bottomMargin = theme.dp(this, 8);
-        display.setLayoutParams(dlp);
-        layout.addView(display);
-
-        final double[] first = {0};
-        final String[] op = {""};
-        final boolean[] resetNext = {false};
-
-        String[][] btns = {
-                {"7", "8", "9", "/"},
-                {"4", "5", "6", "*"},
-                {"1", "2", "3", "-"},
-                {"C", "0", "=", "+"}
-        };
-        for (String[] row : btns) {
-            LinearLayout line = new LinearLayout(this);
-            line.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-            llp.bottomMargin = theme.dp(this, 4);
-            line.setLayoutParams(llp);
-
-            for (final String k : row) {
-                TextView b = theme.button(this, k, "=".equals(k));
-                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-                blp.leftMargin = theme.dp(this, 2);
-                blp.rightMargin = theme.dp(this, 2);
-                b.setLayoutParams(blp);
-                b.setOnClickListener(new View.OnClickListener() {
+        new AlertDialog.Builder(this)
+                .setTitle("Добавить плитку на экран")
+                .setItems(names.toArray(new String[0]), new DialogInterface.OnClickListener() {
                     @Override
-                    public void onClick(View v) {
-                        String cur = display.getText().toString();
-                        if ("C".equals(k)) {
-                            display.setText("0");
-                            first[0] = 0;
-                            op[0] = "";
-                        } else if ("+".equals(k) || "-".equals(k) || "*".equals(k) || "/".equals(k)) {
-                            first[0] = Double.parseDouble(cur);
-                            op[0] = k;
-                            resetNext[0] = true;
-                        } else if ("=".equals(k)) {
-                            if (op[0].isEmpty()) return;
-                            double second = Double.parseDouble(cur);
-                            double res = 0;
-                            if ("+".equals(op[0])) res = first[0] + second;
-                            else if ("-".equals(op[0])) res = first[0] - second;
-                            else if ("*".equals(op[0])) res = first[0] * second;
-                            else if ("/".equals(op[0])) res = second == 0 ? 0 : first[0] / second;
-                            display.setText(res == (long) res ? String.valueOf((long) res) : String.valueOf(res));
-                            op[0] = "";
-                            resetNext[0] = true;
-                        } else {
-                            if ("0".equals(cur) || resetNext[0]) {
-                                display.setText(k);
-                                resetNext[0] = false;
-                            } else {
-                                display.setText(cur + k);
-                            }
-                        }
+                    public void onClick(DialogInterface dialog, int which) {
+                        String label = names.get(which).replace("[ВСТРОЕННОЕ] ", "");
+                        tiles.add(new TileItem(ids.get(which), label));
+                        saveTiles();
+                        renderCurrentPage();
                     }
-                });
-                line.addView(b);
-            }
-            layout.addView(line);
-        }
-        return layout;
+                }).show();
     }
 
-    // КАЛЕНДАРЬ
-    private View buildCalendarView(final Runnable onBack) {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setBackgroundColor(theme.bgColor);
-        layout.setPadding(theme.dp(this, 10), theme.dp(this, 8), theme.dp(this, 10), theme.dp(this, 8));
-
-        TextView back = theme.button(this, "< НАЗАД", false);
-        back.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                onBack.run();
-            }
-        });
-        layout.addView(back);
-
-        Calendar cal = Calendar.getInstance();
-        TextView title = new TextView(this);
-        title.setText(new SimpleDateFormat("LLLL yyyy", new Locale("ru")).format(cal.getTime()).toUpperCase());
-        title.setTextColor(theme.fgColor);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setGravity(Gravity.CENTER);
-        title.setPadding(0, theme.dp(this, 10), 0, theme.dp(this, 10));
-        layout.addView(title);
-
-        int today = cal.get(Calendar.DAY_OF_MONTH);
-        int maxDays = cal.getActualMaximum(Calendar.DAY_OF_MONTH);
-
-        int day = 1;
-        for (int r = 0; r < 5; r++) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-            rlp.bottomMargin = theme.dp(this, 4);
-            row.setLayoutParams(rlp);
-
-            for (int c = 0; c < 7; c++) {
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-                clp.leftMargin = theme.dp(this, 2);
-                clp.rightMargin = theme.dp(this, 2);
-                if (day <= maxDays) {
-                    TextView dView = theme.button(this, String.valueOf(day), day == today);
-                    dView.setPadding(0, 0, 0, 0);
-                    dView.setLayoutParams(clp);
-                    row.addView(dView);
-                    day++;
-                } else {
-                    View empty = new View(this);
-                    empty.setLayoutParams(clp);
-                    row.addView(empty);
-                }
-            }
-            layout.addView(row);
-        }
-        return layout;
-    }
-
-    // МЕДИАПЛЕЕР
-    private View buildMusicView(final Runnable onBack) {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setBackgroundColor(theme.bgColor);
-        layout.setPadding(theme.dp(this, 10), theme.dp(this, 8), theme.dp(this, 10), theme.dp(this, 8));
-
-        TextView back = theme.button(this, "< НАЗАД", false);
-        back.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                onBack.run();
-            }
-        });
-        layout.addView(back);
-
-        TextView stopBtn = theme.button(this, "■ ОСТАНОВИТЬ ВОСПРОИЗВЕДЕНИЕ", true);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = theme.dp(this, 8);
-        slp.bottomMargin = theme.dp(this, 8);
-        stopBtn.setLayoutParams(slp);
-        stopBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (mediaPlayer != null) {
-                    try {
-                        mediaPlayer.stop();
-                        mediaPlayer.release();
-                    } catch (Exception ignored) {}
-                    mediaPlayer = null;
-                    Toast.makeText(MainActivity.this, "Воспроизведение остановлено", Toast.LENGTH_SHORT).show();
-                }
-            }
-        });
-        layout.addView(stopBtn);
-
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-
-        List<File> tracks = new ArrayList<File>();
-        collectAudio(new File(Environment.getExternalStorageDirectory(), "PapihaOS/Records"), tracks);
-        collectAudio(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), tracks);
-        collectAudio(Environment.getExternalStorageDirectory(), tracks);
-
-        if (tracks.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText("Аудиофайлы не найдены на SD-карте");
-            empty.setTextColor(theme.fgColor);
-            list.addView(empty);
-        } else {
-            for (final File f : tracks) {
-                TextView row = theme.button(this, "♪ " + f.getName(), false);
-                row.setGravity(Gravity.LEFT);
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                lp.bottomMargin = theme.dp(this, 6);
-                row.setLayoutParams(lp);
-                row.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        playAudioFile(f);
-                    }
-                });
-                list.addView(row);
-            }
-        }
-
-        scroll.addView(list);
-        layout.addView(scroll);
-        return layout;
-    }
-
-    private void collectAudio(File dir, List<File> out) {
-        if (dir == null || !dir.exists() || out.size() >= 30) return;
-        File[] list = dir.listFiles();
-        if (list == null) return;
-        for (File f : list) {
-            if (f.isFile()) {
-                String n = f.getName().toLowerCase();
-                if (n.endsWith(".mp3") || n.endsWith(".wav") || n.endsWith(".ogg") || n.endsWith(".3gp")) {
-                    out.add(f);
-                }
-            }
-        }
-    }
-
-    private void playAudioFile(File f) {
+    private void toggleTorch() {
         try {
-            if (mediaPlayer != null) {
-                mediaPlayer.stop();
-                mediaPlayer.release();
+            if (!torchOn) {
+                torchCamera = Camera.open();
+                Camera.Parameters p = torchCamera.getParameters();
+                p.setFlashMode(Camera.Parameters.FLASH_MODE_TORCH);
+                torchCamera.setParameters(p);
+                torchCamera.startPreview();
+                torchOn = true;
+            } else {
+                releaseTorch();
             }
-            mediaPlayer = new MediaPlayer();
-            mediaPlayer.setDataSource(f.getAbsolutePath());
-            mediaPlayer.prepare();
-            mediaPlayer.start();
-            Toast.makeText(this, "Играет: " + f.getName(), Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
-            Toast.makeText(this, "Ошибка аудио: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            releaseTorch();
+            Toast.makeText(this, "Вспышка недоступна", Toast.LENGTH_SHORT).show();
         }
     }
 
-    // НАСТРОЙКИ NANO
-    private View buildSettingsView(final Runnable onBack) {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setBackgroundColor(theme.bgColor);
-        layout.setPadding(theme.dp(this, 10), theme.dp(this, 8), theme.dp(this, 10), theme.dp(this, 8));
-
-        TextView back = theme.button(this, "< НАЗАД", false);
-        back.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                onBack.run();
+    private void releaseTorch() {
+        try {
+            if (torchCamera != null) {
+                torchCamera.stopPreview();
+                torchCamera.release();
+                torchCamera = null;
             }
-        });
-        layout.addView(back);
-
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(0, theme.dp(this, 8), 0, 0);
-
-        addSettingButton(list, "WI-FI СЕТИ (NANO)", new Runnable() {
-            @Override public void run() { openScreen(builtInApps.buildWifiManagerView(onBack)); }
-        });
-        addSettingButton(list, "BLUETOOTH (NANO)", new Runnable() {
-            @Override public void run() { openScreen(builtInApps.buildBluetoothManagerView(onBack)); }
-        });
-        addSettingButton(list, "БЛОКИРОВКА ЭКРАНА", new Runnable() {
-            @Override public void run() {
-                openScreen(lockScreen.buildSettingsView(onBack, new Runnable() {
-                    @Override public void run() { showLockScreen(); }
-                }));
-            }
-        });
-        addSettingButton(list, "ТЕМЫ И ЦВЕТА (HEX)", new Runnable() {
-            @Override public void run() {
-                theme.showThemeDialog(MainActivity.this, new Runnable() {
-                    @Override public void run() { applyThemeColors(); }
-                });
-            }
-        });
-        addSettingButton(list, "СБРОС НАСТРОЕК", new Runnable() {
-            @Override public void run() {
-                openScreen(builtInApps.buildResetView(onBack, new Runnable() {
-                    @Override public void run() { applyThemeColors(); buildPages(); }
-                }));
-            }
-        });
-
-        scroll.addView(list);
-        layout.addView(scroll);
-        return layout;
-    }
-
-    private void addSettingButton(LinearLayout parent, String title, final Runnable action) {
-        TextView btn = theme.button(this, title, false);
-        btn.setGravity(Gravity.LEFT);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = theme.dp(this, 8);
-        btn.setLayoutParams(lp);
-        btn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                action.run();
-            }
-        });
-        parent.addView(btn);
-    }
-
-    @Override
-    public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (keyCode == KeyEvent.KEYCODE_BACK) {
-            if (lockOverlay.getVisibility() == View.VISIBLE) return true;
-            if (shadeOverlay.getVisibility() == View.VISIBLE) {
-                shadeOverlay.setVisibility(View.GONE);
-                return true;
-            }
-            if (appOverlay.getVisibility() == View.VISIBLE) {
-                closeOverlay();
-                return true;
-            }
-            return true;
+        } catch (Exception ignored) {
         }
-        return super.onKeyDown(keyCode, event);
+        torchOn = false;
+    }
+
+    private void stopAudio() {
+        try {
+            if (activePlayer != null) {
+                activePlayer.stop();
+                activePlayer.release();
+                activePlayer = null;
+            }
+        } catch (Exception ignored) {
+        }
     }
 }
