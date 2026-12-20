@@ -28,6 +28,8 @@
 | **Fly IQ430** | 🟠 `PAUSED` | — | — | Firmware paused for this reason: the battery on my phone has swollen. Firmware development will continue after the battery is replaced. |
 | **Micromax D303** | 🟡 `PLANNED` | — | — | `SW_V11_HW_V1.0_22052015` |
 | **Micromax D200** | 🟠 `PAUSED` | — | — | Firmware paused for this reason: The charging port on my phone died. Firmware development has been temporarily paused and will resume after the port is replaced. |
+| **Samsung GT-S7262 (Galaxy Star Plus)** | 🟡 `PLANNED` | — | — | — |
+| **BQ-5000G Velvet Easy** | 🟡 `PLANNED` | — | — | — |
 
 ---
 
