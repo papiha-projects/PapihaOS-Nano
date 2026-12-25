@@ -22,16 +22,28 @@
 | **Ctyon CT07** | 🟡 `PLANNED` | — | — | `CT07-V0.6` • Главный флагман ветки (`240×320`, 512 МБ ОЗУ) со встроенным J2ME. Тесты с 1 января. |
 | **Digma FIRST XS350 2G** | 🟢 `RELEASED` | [Download](https://github.com/papiha-projects/PapihaOS-Nano/releases/tag/v1.0-xs350) | 1.0 | AOSP |
 | **Alcatel One Touch S'POP 4030D** | 🟡 `PLANNED` | — | — | `4030D_140814` |
-| **Fly IQ239** | 🟠 `PAUSED` | — | — | Firmware paused for this reason: The touchscreen and battery on my phone died. Firmware development will continue after the touchscreen and battery is replaced. |
 | **Fly IQ449** | 🟡 `PLANNED` | — | — | `SW21` |
 | **Fly IQ431** | 🟡 `PLANNED` | — | — | — |
-| **Fly IQ430** | 🟠 `PAUSED` | — | — | Firmware paused for this reason: the battery on my phone has swollen. Firmware development will continue after the battery is replaced. |
 | **Micromax D303** | 🟡 `PLANNED` | — | — | `SW_V11_HW_V1.0_22052015` |
-| **Micromax D200** | 🟠 `PAUSED` | — | — | Firmware paused for this reason: The charging port on my phone died. Firmware development has been temporarily paused and will resume after the port is replaced. |
 | **Samsung GT-S7262 (Galaxy Star Plus)** | 🟡 `PLANNED` | — | — | — |
 | **BQ-5000G Velvet Easy** | 🟡 `PLANNED` | — | — | — |
 
 ---
+
+<details>
+<summary><b>⏸️ Устройства на паузе (Paused) — ждут ремонта</b></summary>
+
+<br>
+
+Список аппаратов, на которых разработка прошивки временно приостановлена из-за поломок. Работа продолжится после ремонта и замены неисправных деталей.
+
+| Устройство | Статус | PapihaOS Nano | Причина паузы |
+| :--- | :--- | :---: | :--- |
+| **Micromax D200** | Paused | ✅ | Разъём заработал, идёт тест памяти, есть подозрения что она умерла. |
+| **Fly IQ239** | Paused | ✅ | Умерли тачскрин и аккумулятор. Разработка продолжится после их замены. |
+| **Fly IQ430** | Paused | ✅ | Вздулся аккумулятор. Разработка продолжится после замены батареи. |
+
+</details>
 
 ## Дорожная карта (Roadmap)
 
@@ -47,7 +59,7 @@
 - [x] `v0.7-beta`: приложение «Часы» (`NanoClock`: будильник, секундомер, таймер, мировое время), крупная клавиатура `4×8` / `4×7`, своя клавиатура и цифровая панель в `NanoLockScreen` и `#HEX` в `NanoTheme`, выбор темы на 2-м шаге мастера (7 шагов), фикс вёрстки кнопок и вылета графического ключа
 - [x] Подготовка к `v1.0`: фоновый аудиоплеер (работа при выходе из приложения), управление музыкой в шторке, разделы «Все песни / Альбомы / Исполнители», логотип `PapihaOS` на первом экране мастера и выбор языка интерфейса
 - [x] Интеграция `OddMarket`
-- [ ] Первый релиз PapihaOS Nano 
+- [x] Первый релиз PapihaOS Nano 
 - [ ] Интеграция J2ME-движка для **Ctyon CT07**
 
 ---
