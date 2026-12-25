@@ -20,7 +20,7 @@
 | Device | Status | Download Link | Version | Firmware basis / Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | **Ctyon CT07** | 🟡 `PLANNED` | — | — | `CT07-V0.6` • Главный флагман ветки (`240×320`, 512 МБ ОЗУ) со встроенным J2ME. Тесты с 1 января. |
-| **Digma FIRST XS350 2G** | 🟡 `PLANNED` | — | — | `ft3001pm_20161013` • Сенсорный полигон Nano (`320×480`, 256 МБ ОЗУ). |
+| **Digma FIRST XS350 2G** | 🟢 `RELEASED` | [Download](https://github.com/papiha-projects/PapihaOS-Nano/releases/tag/v1.0-xs350) | 1.0 | AOSP |
 | **Alcatel One Touch S'POP 4030D** | 🟡 `PLANNED` | — | — | `4030D_140814` |
 | **Fly IQ239** | 🟠 `PAUSED` | — | — | Firmware paused for this reason: The touchscreen and battery on my phone died. Firmware development will continue after the touchscreen and battery is replaced. |
 | **Fly IQ449** | 🟡 `PLANNED` | — | — | `SW21` |
