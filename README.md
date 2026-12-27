@@ -27,7 +27,7 @@
 | **Micromax D303** | 🟡 `PLANNED` | — | — | `SW_V11_HW_V1.0_22052015` |
 | **Samsung GT-S7262 (Galaxy Star Plus)** | 🟡 `PLANNED` | — | — | — |
 | **BQ-5000G Velvet Easy** | 🟡 `PLANNED` | — | — | — |
-| **Micromax D200** | 🟡 `PLANNED` | ✅ | — | — | — |
+| **Micromax D200** | 🟡 `PLANNED` | — | — | — |
 
 ---
 
