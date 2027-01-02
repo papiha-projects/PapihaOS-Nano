@@ -27,7 +27,7 @@
 | **Micromax D303** | 🟡 `PLANNED` | — | — | `SW_V11_HW_V1.0_22052015` |
 | **Samsung GT-S7262 (Galaxy Star Plus)** | 🟡 `PLANNED` | — | — | — |
 | **Micromax D200** | 🟡 `PLANNED` | — | — | — |
-| **FiiO Snowsky Echo** | 🟢 `RELEASED` | [Download](https://github.com/papiha-projects/PapihaOS-Nano/releases/tag/v1.0-echo) | 1.0 | `aether-echo` (Rockchip RKNano, не Mini) |
+| **FiiO Snowsky Echo** | 🟢 `RELEASED` | [Download](https://github.com/papiha-projects/PapihaOS-Nano/releases/tag/v1.1-echo) | 1.1 | `aether-echo` (Rockchip RKNano, не Mini) |
 
 ---
 
